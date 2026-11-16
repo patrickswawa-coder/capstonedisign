@@ -1,0 +1,31 @@
+{
+  "safety_score": 63.9,
+  "grade": "caution",
+  "risk_level": "high",
+  "summary": "주의가 필요한 운전 패턴이 여러 차례 감지되었습니다. 급격한 차량 조작과 전방 위험 상황에 주의하세요.",
+  "total_risk_events": 3,
+  "recommendations": [
+    "전방 차량과의 안전거리를 충분히 확보하고, 앞차의 움직임을 미리 확인하세요.",
+    "급제동을 줄이기 위해 전방 상황을 미리 확인하고 충분한 제동거리를 확보하세요.",
+    "급가속을 줄이고 가속 페달을 부드럽게 조작하세요.",
+    "급회전을 피하고 코너 진입 전에 충분히 감속하세요."
+  ],
+  "detected_patterns": [
+    {
+      "type": "matched",
+      "video_event_type": "front_vehicle_risk",
+      "sensor_event_type": "hard_braking",
+      "risk_score": 0.83
+    },
+    {
+      "type": "sensor_only",
+      "event_type": "hard_acceleration",
+      "risk_score": 0.61
+    },
+    {
+      "type": "sensor_only",
+      "event_type": "hard_cornering",
+      "risk_score": 0.67
+    }
+  ]
+}

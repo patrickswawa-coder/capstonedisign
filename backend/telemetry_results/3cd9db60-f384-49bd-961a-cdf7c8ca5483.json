@@ -1,0 +1,22 @@
+{
+    "hard_acceleration_count": 2,
+    "hard_braking_count": 3,
+    "hard_cornering_count": 1,
+    "risk_events": [
+        {
+            "timestamp": 8.4,
+            "event_type": "hard_acceleration",
+            "risk_score": 0.61
+        },
+        {
+            "timestamp": 12.7,
+            "event_type": "hard_braking",
+            "risk_score": 0.84
+        },
+        {
+            "timestamp": 25.3,
+            "event_type": "hard_cornering",
+            "risk_score": 0.67
+        }
+    ]
+}

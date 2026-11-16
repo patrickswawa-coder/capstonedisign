@@ -1,0 +1,31 @@
+{
+    "matched_event_count": 1,
+    "unmatched_video_event_count": 0,
+    "unmatched_sensor_event_count": 2,
+    "matched_events": [
+        {
+            "video_timestamp": 12.5,
+            "sensor_timestamp": 12.7,
+            "time_difference": 0.2,
+            "video_event_type": "front_vehicle_risk",
+            "sensor_event_type": "hard_braking",
+            "video_risk_score": 0.82,
+            "sensor_risk_score": 0.84,
+            "fusion_risk_score": 0.83
+        }
+    ],
+    "unmatched_video_events": [],
+    "unmatched_sensor_events": [
+        {
+            "timestamp": 8.4,
+            "event_type": "hard_acceleration",
+            "risk_score": 0.61
+        },
+        {
+            "timestamp": 25.3,
+            "event_type": "hard_cornering",
+            "risk_score": 0.67
+        }
+    ],
+    "overall_risk_score": 0.703
+}
