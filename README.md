@@ -52,6 +52,27 @@ npm run dev                              # http://localhost:5173 (/api → 8000)
 3. `Ctrl+Shift+B` → **RiskZero 실행**: 서버(8000)와 화면을 같이 켜고 브라우저를 연다.
 4. 최신 코드는 `Ctrl+Shift+P` → **Tasks: Run Task** → **최신 코드 받기** (또는 소스 제어의 동기화 버튼)
 
+## 테스트
+
+영상 AI(YOLO)와 DB 없이, 판단·점수·변환 규칙을 확인합니다. GitHub에 올리거나 PR을 열 때마다 자동으로 돕니다 (`.github/workflows/tests.yml`).
+
+```
+cd backend
+python -m unittest discover -s tests -b      # 서버용 가상환경이면 그대로, 따로 돌릴 때는 pip install -r requirements-test.txt
+
+cd frontend
+npm test
+```
+
+| 파일 | 확인하는 것 |
+|---|---|
+| `backend/tests/test_score_analyzer.py` | 감점 범위, 과속 감점, 영상·센서 동시, 같은 순간 중복, 등급, 코칭 순서 |
+| `backend/tests/test_speed_limit.py` | 도로 고르기(진행 방향, 가까운 도로), 제한속도가 내려가는 곳, 과속 구간 묶기, 작은 가짜 표준노드링크로 처음부터 끝까지 |
+| `backend/tests/test_sensor_analyzer.py` | GPS 속도만으로 급제동·급가속, 약한 감속은 아님, 속도 변화 없는 노면 충격은 뺌 |
+| `backend/tests/test_fusion_and_evaluation.py` | 영상·센서 시간 맞춤(offset)과 묶기, 정확도 평가 짝짓기·점수, 정답 파일 저장 |
+| `backend/tests/test_adapters.py` | 뷰게라·아이나비 원본 형식으로 만든 가짜 MP4 → 표준 CSV (시각, 축, GPS 없음), 다른 영상은 건너뜀 |
+| `frontend/tests/labels.test.ts` | 시간 표시, 파일 이름의 녹화 시각, 한국 시간 변환 |
+
 ## 입력 데이터
 
 영상은 필수, GPS·G센서는 블랙박스에서 꺼낼 수 있으면 함께 씁니다.

@@ -1,0 +1,6 @@
+# 자동 테스트에 필요한 것만 (영상 AI·DB 없이 돈다)
+#   cd backend
+#   python -m unittest discover -s tests -b
+numpy
+pyshp
+pyproj
