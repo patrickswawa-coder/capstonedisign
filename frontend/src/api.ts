@@ -30,6 +30,18 @@ export interface MatchedEvent {
   sensor_event_index?: number;
 }
 
+// 점수 감점 한 건 (서버가 감점이 큰 것부터 보낸다)
+export interface PenaltyDetail {
+  source: "fusion" | "video" | "sensor" | "speed";
+  event_type: string; // 영상·센서 동시는 "front_vehicle_risk+hard_braking"
+  timestamp: number | null; // 영상·동시는 영상 시각, G센서·과속은 첫 기록부터 초
+  risk_score: number;
+  penalty: number;
+  reason?: string;
+  merged_count?: number; // 같은 순간에 여러 번 잡혀 한 건으로 셈
+  duration_sec?: number;
+}
+
 export interface FocusArea {
   event_type: string;
   label: string;
@@ -91,6 +103,7 @@ export interface Trip {
     safety_score: number;
     grade: string;
     total_penalty: number;
+    penalty_details?: PenaltyDetail[];
     penalty_breakdown?: {
       matched_event_penalty: number;
       video_event_penalty: number;

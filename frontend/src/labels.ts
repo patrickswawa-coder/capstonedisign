@@ -64,14 +64,6 @@ export const MODE_LABEL: Record<string, string> = {
   video_gsensor: "영상 + G센서",
 };
 
-// 점수 감점 출처
-export const PENALTY_LABEL: [key: string, label: string][] = [
-  ["matched_event_penalty", "영상·센서 동시"],
-  ["video_event_penalty", "영상"],
-  ["sensor_event_penalty", "G센서"],
-  ["speed_event_penalty", "과속"],
-];
-
 const KST_FORMAT = new Intl.DateTimeFormat("ko-KR", {
   timeZone: "Asia/Seoul",
   year: "numeric",
