@@ -27,3 +27,5 @@ Thumbs.db
 
 # 자동 시험 결과
 scripts/demo_result.json
+
+backend/telemetry_uploads/
