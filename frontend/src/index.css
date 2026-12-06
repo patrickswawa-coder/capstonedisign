@@ -1,31 +1,41 @@
 @import "tailwindcss";
 
-/* RiskZero 색: 도로 표지판 녹색 + 중앙선 노랑 (발표 자료와 같은 색) */
+/* RiskZero 관제 콘솔 색 (시안 B) */
 @theme {
-  --color-sign: #0e5a3a;
-  --color-sign-dark: #0a4430;
-  --color-line: #ffd400;
-  --color-asphalt: #2b2f2e;
-  --color-asphalt-soft: #3a3f3e;
-  --color-ground: #eef1ef;
-  --color-danger: #c8321e;
-  --color-ink: #1d2221;
-  --color-mute: #5d6765;
+  --color-bg: #0e141b;
+  --color-panel: #151d27;
+  --color-track: #1a2533;
+  --color-edge: #243041;
+  --color-text: #e6edf5;
+  --color-sub: #b6c2d1;
+  --color-mute: #8b98a9;
+  --color-data: #38bdf8;
+  --color-data-soft: #7dd3fc;
+  --color-warn: #f4a62a;
+  --color-warn-bg: #2a2112;
+  --color-danger: #f87171;
+  --color-danger-bg: #2c1618;
+  --color-ok: #6ee7a8;
+  --color-ok-bg: #132a1f;
 
-  --font-sans: "Noto Sans KR", system-ui, sans-serif;
-  --font-sign: "Black Han Sans", "Noto Sans KR", sans-serif;
+  --font-sans: "IBM Plex Sans KR", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
 }
 
 html,
 body {
-  background: var(--color-ground);
-  color: var(--color-ink);
+  background: var(--color-bg);
+  color: var(--color-text);
   font-family: var(--font-sans);
 }
 
 :focus-visible {
-  outline: 3px solid var(--color-line);
+  outline: 2px solid var(--color-data-soft);
   outline-offset: 2px;
+}
+
+input[type="file"]::file-selector-button {
+  font: inherit;
 }
 
 @media (prefers-reduced-motion: reduce) {

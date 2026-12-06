@@ -655,6 +655,15 @@ def analyze_sensor(
         key=lambda e: e["timestamp"],
     )
 
+    # 화면 타임라인용 앞뒤 가속도 곡선 (2Hz, 단위 g)
+    accel_series = []
+    if longitudinal is not None and len(grid):
+        step = max(1, int(round(hz / 2)))
+        accel_series = [
+            [round(float(grid[i]), 2), round(float(longitudinal[i]) / GRAVITY, 3)]
+            for i in range(0, len(grid), step)
+        ]
+
     result = {
         "hard_acceleration_count": len(accel_events),
         "hard_braking_count": len(brake_events),
@@ -662,6 +671,7 @@ def analyze_sensor(
         "hard_deceleration_count": len(decel_events),
         "risk_events": risk_events,
         "rejected_events": rejected_events,
+        "accel_series": accel_series,
         "analysis_info": {
             **info,
             "duration_sec": round(duration, 2),

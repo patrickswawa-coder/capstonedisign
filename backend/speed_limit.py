@@ -307,6 +307,11 @@ def analyze_speed(telemetry_csv, link_dir, output_path=None):
 
     result = {
         "risk_events": events,
+        # 화면 타임라인용 1초 단위 속도·제한속도 [초, 속도, 제한속도]
+        "speed_series": [
+            [round((p["time"] - start).total_seconds(), 1), round(p["speed"], 1), p.get("limit")]
+            for p in points
+        ],
         "speed_summary": {
             "distance_km": round(distance_m / 1000, 3),
             "duration_sec": round((points[-1]["time"] - start).total_seconds(), 1),
