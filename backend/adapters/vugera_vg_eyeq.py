@@ -137,7 +137,8 @@ def add_heading(stamped):
     return headings
 
 
-def convert(path):
+def convert(path, out=None):
+    """out을 주지 않으면 영상 옆에 <영상이름>_telemetry.csv 로 저장한다."""
     path = Path(path)
     rows = read_blocks(path)
     if not rows:
@@ -146,7 +147,7 @@ def convert(path):
 
     stamped = spread_within_second(rows)
     headings = add_heading(stamped)
-    out = path.with_name(path.stem + "_telemetry.csv")
+    out = Path(out) if out else path.with_name(path.stem + "_telemetry.csv")
 
     with open(out, "w", encoding="utf-8", newline="") as f:
         f.write("timestamp,speed,latitude,longitude,heading,accel_x,accel_y,accel_z,source\n")

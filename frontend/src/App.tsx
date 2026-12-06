@@ -39,6 +39,8 @@ export default function App() {
   const [phase, setPhase] = useState<Phase>("idle");
   const [message, setMessage] = useState<string | null>(null);
   const [notices, setNotices] = useState<string[]>([]);
+  // 안내 (예: CSV 대신 영상 안의 GPS·G센서 기록을 꺼내 씀)
+  const [infos, setInfos] = useState<string[]>([]);
   const [trip, setTrip] = useState<Trip | null>(null);
   const [history, setHistory] = useState<TripSummary[]>([]);
   // 재생 중인 영상의 길이. 어느 영상의 길이인지(src)도 같이 기억해서,
@@ -124,6 +126,7 @@ export default function App() {
     setSelectedId(null);
     setMessage(null);
     setNotices([]);
+    setInfos([]);
     setUploaded(false);
     setCurrent(0);
     setPhase("idle");
@@ -152,8 +155,9 @@ export default function App() {
     clearResult();
     setPhase("uploading");
     try {
-      const { tripId, warnings } = await api.start(videoFile, sensorFile);
+      const { tripId, warnings, notices: info } = await api.start(videoFile, sensorFile);
       setNotices(warnings);
+      setInfos(info);
       setUploaded(true);
       setPhase("analyzing");
       setTripInUrl(tripId);
@@ -392,8 +396,8 @@ export default function App() {
                   onPick={setSensorFile}
                 />
                 <p className="mt-3 text-xs leading-relaxed text-mute">
-                  파일을 이 칸에 끌어다 놓아도 됩니다. CSV가 없으면 영상만으로 분석합니다. 블랙박스 원본에서 CSV 만들기:
-                  뷰게라 <code className="font-mono">adapters\vugera_vg_eyeq.py</code>, 아이나비 <code className="font-mono">adapters\inavi_v3000k.py</code>
+                  파일을 이 칸에 끌어다 놓아도 됩니다. CSV가 없으면 블랙박스 원본 영상(뷰게라 VG-EyeQ, 아이나비 V3000K) 안의
+                  GPS·G센서 기록을 자동으로 꺼내 과속·급정지까지 분석합니다. 카톡 등으로 다시 압축한 영상에는 기록이 없으니 원본 파일을 올려 주세요.
                 </p>
                 <button
                   type="button"
@@ -420,7 +424,7 @@ export default function App() {
                           <StageDot state={state} />
                           {stage.label}
                           {state === "skipped" && (
-                            <span className="text-xs text-mute">{trip?.fusion_result?.warnings?.length ? "(기록을 읽지 못함)" : "(CSV 없음)"}</span>
+                            <span className="text-xs text-mute">{trip?.fusion_result?.warnings?.length ? "(기록을 읽지 못함)" : "(기록 없음)"}</span>
                           )}
                         </li>
                       );
@@ -428,6 +432,7 @@ export default function App() {
                   </ol>
                   {phase === "analyzing" && <p className="mt-3 text-xs text-mute">영상 1분 분석에 보통 30초~2분 걸립니다.</p>}
                   {message && <p className="mt-4 rounded-lg bg-danger-bg p-3 text-sm text-danger">{message}</p>}
+                  <Notices items={infos} tone="info" className="mt-4" />
                   <Notices items={warnings} className="mt-4" />
                 </section>
               )}
@@ -513,6 +518,7 @@ export default function App() {
                 ))}
               </dl>
 
+              <Notices items={infos} tone="info" />
               <Notices items={warnings} />
 
               <section className="flex min-h-0 flex-1 flex-col rounded-xl border border-edge bg-panel p-4">
@@ -658,12 +664,13 @@ function FilePick(props: {
   );
 }
 
-function Notices({ items, className = "" }: { items: string[]; className?: string }) {
+function Notices({ items, tone = "warn", className = "" }: { items: string[]; tone?: "warn" | "info"; className?: string }) {
   if (!items.length) return null;
+  const style = tone === "info" ? "border-data/40 bg-track" : "border-warn/40 bg-warn-bg";
   return (
     <div className={`space-y-2 ${className}`}>
       {items.map((text) => (
-        <p key={text} className="rounded-lg border border-warn/40 bg-warn-bg p-3 text-[13px] leading-relaxed text-sub">
+        <p key={text} className={`rounded-lg border p-3 text-[13px] leading-relaxed text-sub ${style}`}>
           {text}
         </p>
       ))}

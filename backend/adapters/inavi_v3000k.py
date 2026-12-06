@@ -221,7 +221,8 @@ def write_telemetry_csv(out, rows, start):
             f.write(f"{stamp},,,,,{ax:.4f},{ay:.4f},{az:.4f},dashcam\n")
 
 
-def convert(path, start=None):
+def convert(path, start=None, out=None):
+    """out을 주지 않으면 영상 옆에 <영상이름>_sensor.csv 로 저장한다."""
     path = Path(path)  # 문자열 경로도 받기
     start = start or recorded_at(path)
     if start is None:
@@ -235,7 +236,7 @@ def convert(path, start=None):
         print(f"  건너뜀: {path.name} (G센서 기록 없음)")
         return None
 
-    out = path.with_name(path.stem + "_sensor.csv")
+    out = Path(out) if out else path.with_name(path.stem + "_sensor.csv")
     write_telemetry_csv(out, rows, start)
 
     duration = rows[-1][0] - rows[0][0]

@@ -27,6 +27,7 @@ from main import (
     Trip,
     Video,
     app,
+    attach_video_telemetry,
     determine_analysis_mode,
     get_demo_user,
     get_trip,
@@ -203,7 +204,9 @@ async def create_analysis(
     5. 분석 자동 시작
     6. 응답으로 trip_id 반환
 
-    Telemetry를 넣지 않으면 video_only로 분석한다.
+    Telemetry를 넣지 않으면 블랙박스 원본 영상 안의 GPS·G센서 기록
+    (뷰게라 VG-EyeQ, 아이나비 V3000K)을 자동으로 꺼내 쓰고,
+    영상 안에도 기록이 없을 때만 video_only로 분석한다.
 
     현재 sensor_analyzer.py는 최소 10행을 요구하므로,
     Telemetry가 10행 미만이면 데이터는 DB에 보관하되
@@ -412,6 +415,39 @@ async def create_analysis(
                     "telemetry_fallback"
                 )
 
+        notices: list[str] = []
+        telemetry_from_video = None
+
+        if telemetry is None:
+            # CSV 없이 영상만 올린 경우: 원본 영상 안의 GPS·G센서 기록을 꺼내 쓴다
+            telemetry_from_video = attach_video_telemetry(
+                db,
+                trip,
+                video_row,
+            )
+
+            if telemetry_from_video is not None:
+                telemetry_raw_path = telemetry_file_path(
+                    trip_id
+                )
+                telemetry_storage = telemetry_from_video
+                telemetry_original_filename = (
+                    f"영상 안 기록 ({telemetry_from_video['source_label']})"
+                )
+
+                if telemetry_from_video["video_start_aligned"]:
+                    recorded_start_time_source = "video_telemetry"
+
+                notices.append(
+                    f"CSV 대신 영상 안에 들어 있는 {telemetry_from_video['source_label']} 기록을 꺼내 함께 분석합니다."
+                )
+
+            else:
+                notices.append(
+                    "영상 안에 GPS·G센서 기록이 없어 영상만 분석합니다. "
+                    "카톡 등으로 다시 압축한 영상은 기록이 빠지므로 블랙박스 원본 파일을 올려 주세요."
+                )
+
         detected_mode = (
             determine_analysis_mode(
                 db,
@@ -528,12 +564,19 @@ async def create_analysis(
                         telemetry_count,
                     "storage":
                         telemetry_storage,
+                    "source": (
+                        "video"
+                        if telemetry_from_video
+                        is not None
+                        else "upload"
+                    ),
                 }
                 if telemetry_storage
                 is not None
                 else None
             ),
             "warnings": warnings,
+            "notices": notices,
             "result_endpoint":
                 f"/trips/{trip_id}",
             "events_endpoint":

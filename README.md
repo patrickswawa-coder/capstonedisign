@@ -9,6 +9,7 @@
 backend/
   main.py               FastAPI 서버 (주행 생성, 업로드, 분석 파이프라인, 결과 조회)
   integrated_api.py     POST /analysis: 영상(+CSV)을 한 번에 올리면 주행 생성부터 분석까지 자동
+                        (CSV가 없으면 원본 영상 안의 GPS·G센서 기록을 자동으로 꺼내 씀)
   database.py, models.py  PostgreSQL 연결과 테이블 (users, trips, videos, telemetry, risk_events)
   ai_analyzer.py        영상 분석: YOLO11n + ByteTrack, 앞차 급접근, 보행자 근접, 차선 이탈
   sensor_analyzer.py    Telemetry 분석: 급가속, 급제동, 급감속, 급회전 (GPS 속도로 확인)
@@ -53,6 +54,10 @@ npm run dev                              # http://localhost:5173 (/api → 8000)
 
 영상은 필수, GPS·G센서는 블랙박스에서 꺼낼 수 있으면 함께 씁니다.
 
+**영상 원본만 올려도 됩니다.** CSV 없이 올리면 서버가 아래 변환기로 영상 안의 기록을 자동으로 꺼내
+(`adapters.extract_telemetry`) GPS·G센서 분석과 표준노드링크(MOCT_LINK) 과속 판단까지 합니다.
+카톡 등으로 다시 압축한 영상에는 기록이 빠지므로 블랙박스 원본 파일을 올려야 합니다.
+
 | 블랙박스 | 데이터 위치 | 변환기 |
 |---|---|---|
 | 카네비컴 뷰게라 VG-EyeQ PLUS | 원본 MP4 안 (GPS 1Hz, G센서 5Hz) | `adapters/vugera_vg_eyeq.py` |
@@ -64,7 +69,7 @@ python backend/adapters/inavi_v3000k.py <mp4 파일 또는 폴더>      # → <�
 #   파일 이름에 녹화 시각이 없으면  --start 2026-11-14T09:29:09+09:00
 ```
 
-두 변환기 모두 같은 표준 Telemetry CSV를 만듭니다. 웹 화면에 영상과 함께 올리면 됩니다.
+두 변환기 모두 같은 표준 Telemetry CSV를 만듭니다. 다른 기종이거나 기록을 직접 고친 경우에는 CSV를 영상과 함께 올리면 됩니다.
 
 ```
 timestamp,speed,latitude,longitude,heading,accel_x,accel_y,accel_z,source
@@ -76,7 +81,7 @@ timestamp,speed,latitude,longitude,heading,accel_x,accel_y,accel_z,source
 
 주의
 - 카톡 등으로 다시 압축한 영상은 GPS·G센서가 지워집니다. 원본을 쓰세요.
-- 녹화 시작 시각은 파일 이름(`MDR_20261201_085740F`, `EVT_2026_11_14_09_29_09_F`, 한국 시간)에서 읽습니다. 뷰게라처럼 실제 첫 기록이 파일 이름과 10초 안으로 다르면 CSV 첫 줄 timestamp를 씁니다.
+- 녹화 시작 시각은 파일 이름(`MDR_20261201_085740F`, `EVT_2026_11_14_09_29_09_F`, 한국 시간)에서 읽습니다. 뷰게라처럼 실제 첫 기록이 파일 이름과 10초 안으로 다르면 CSV 첫 줄 timestamp를 씁니다. 뷰게라 영상에서 직접 꺼낸 기록은 첫 기록 시각이 곧 영상 시작 시각입니다.
 - 시간대 없는 시각을 직접 넣으면 한국 시간으로 봅니다.
 
 ### 시간 기준
