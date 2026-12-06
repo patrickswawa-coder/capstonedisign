@@ -4,7 +4,6 @@ import SyncTimeline, { TimelineEvent, riskTone } from "./SyncTimeline";
 import {
   GRADE_LABEL,
   MODE_LABEL,
-  PENALTY_LABEL,
   STAGES,
   eventLabel,
   formatClock,
@@ -286,8 +285,26 @@ export default function App() {
           typeof minG === "number" ? ["최대 감속", `${Math.abs(minG).toFixed(2)} g`] : ["분석 범위", MODE_LABEL[trip?.analysis_mode ?? ""] ?? "-"],
         ];
 
-  const penalties = (score?.penalty_breakdown ?? {}) as Record<string, number>;
-  const breakdown = PENALTY_LABEL.map(([key, label]) => ({ label, value: penalties[key] ?? 0 })).filter((item) => item.value > 0);
+  // 감점 내역: 감점이 큰 것부터, 누르면 그 장면으로
+  const penaltyItems = [...(score?.penalty_details ?? [])]
+    .sort((a, b) => b.penalty - a.penalty)
+    .map((d, i) => ({
+      key: `${d.source}${i}`,
+      types: d.event_type.split("+"),
+      label: d.event_type.split("+").map(eventLabel).join(" + "),
+      reason: [d.reason, d.merged_count && d.merged_count > 1 ? `${d.merged_count}번 잡혀 한 번만 셈` : null].filter(Boolean).join(" · "),
+      time: (d.timestamp ?? 0) + (d.source === "sensor" || d.source === "speed" ? offset : 0),
+      penalty: d.penalty,
+    }));
+  const shownPenalties = penaltyItems.slice(0, 4);
+  const otherPenalties = penaltyItems.slice(4);
+
+  function jumpToPenalty(item: (typeof penaltyItems)[number]) {
+    const event = events.find((e) => item.types.includes(e.type) && Math.abs(e.time - item.time) < 1.5);
+    if (event) return jumpTo(event);
+    seek(Math.max(0, item.time - 1.5));
+    videoRef.current?.play().catch(() => undefined);
+  }
 
   return (
     <div className="min-h-screen">
@@ -497,21 +514,33 @@ export default function App() {
                     </p>
                   </div>
                 </div>
-                {breakdown.length > 0 && (
-                  <dl className="mt-4 space-y-1.5 border-t border-edge pt-3 text-[13px]">
-                    {breakdown.map((item) => (
-                      <div key={item.label} className="flex items-center gap-3">
-                        <dt className="w-24 shrink-0 text-sub">{item.label}</dt>
-                        <dd className="relative h-2 flex-1 overflow-hidden rounded bg-track">
-                          <span
-                            className="absolute inset-y-0 left-0 rounded bg-warn"
-                            style={{ width: `${Math.min(100, (item.value / Math.max(score?.total_penalty ?? 1, 1)) * 100)}%` }}
-                          />
-                        </dd>
-                        <dd className="w-12 shrink-0 text-right font-mono text-mute">−{item.value.toFixed(1)}</dd>
-                      </div>
-                    ))}
-                  </dl>
+                {penaltyItems.length > 0 && (
+                  <div className="mt-4 border-t border-edge pt-3">
+                    <p className="mb-1 text-[13px] text-mute">감점 내역</p>
+                    <ul>
+                      {shownPenalties.map((item) => (
+                        <li key={item.key}>
+                          <button
+                            type="button"
+                            onClick={() => jumpToPenalty(item)}
+                            className="-mx-2 flex w-[calc(100%+1rem)] items-baseline gap-3 rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-track"
+                          >
+                            <span className="w-11 shrink-0 font-mono text-mute">{formatClock(item.time, false)}</span>
+                            <span className="min-w-0 flex-1">
+                              <span className="font-semibold">{item.label}</span>
+                              {item.reason && <span className="block truncate text-sub">{item.reason}</span>}
+                            </span>
+                            <span className="shrink-0 font-mono text-warn">−{item.penalty.toFixed(1)}</span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                    {otherPenalties.length > 0 && (
+                      <p className="mt-1 text-[13px] text-mute">
+                        그 밖에 {otherPenalties.length}건 · −{otherPenalties.reduce((sum, item) => sum + item.penalty, 0).toFixed(1)}
+                      </p>
+                    )}
+                  </div>
                 )}
               </section>
 
