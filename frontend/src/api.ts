@@ -261,3 +261,129 @@ export const api = {
     return { tripId: trip_id, warnings: [], notices: [] };
   },
 };
+
+// ---------------------------------------------------------
+// 정확도 평가 (정답 표시 · 평가 실행 · 결과)
+// ---------------------------------------------------------
+
+export interface EvalCategory {
+  key: string;
+  label: string;
+  source: "video" | "sensor" | "gps";
+  hint: string;
+}
+
+export interface LabelEvent {
+  time: number;
+  category: string;
+  note?: string;
+}
+
+export interface VideoLabel {
+  video: string;
+  duration_sec: number | null;
+  complete: boolean;
+  events: LabelEvent[];
+  updated_at: string | null;
+}
+
+export interface LabelSummary {
+  video: string;
+  complete: boolean;
+  count: number;
+  updated_at: string | null;
+}
+
+interface Scores {
+  precision: number | null;
+  recall: number | null;
+  f1: number | null;
+}
+
+export interface EvalCategoryResult extends Scores {
+  key: string;
+  label: string;
+  source: string;
+  clips: number;
+  truth: number;
+  detected: number;
+  tp: number;
+  fp: number;
+  fn: number;
+  mean_abs_time_error: number | null;
+}
+
+export interface EvalSweep {
+  category: string;
+  label: string;
+  setting: string;
+  current: number;
+  best: number | null;
+  truth: number;
+  rows: ({ value: number; tp: number; fp: number; fn: number } & Scores)[];
+}
+
+export interface EvalClipRow {
+  kind: "hit" | "missed" | "false_alarm";
+  category: string;
+  time: number;
+  detected_at?: number;
+  detail?: string | null;
+}
+
+export interface EvalClip {
+  video: string;
+  duration: number;
+  video_window: number;
+  telemetry: string | null;
+  has_gps: boolean;
+  truth: number;
+  detected: number;
+  rows: EvalClipRow[];
+}
+
+export interface EvalReport {
+  generated_at: string;
+  tolerance_sec: number;
+  video_roots: string[];
+  evaluated_videos: number;
+  total_duration_sec: number;
+  skipped: { video: string; reason: string }[];
+  overall: { tp: number; fp: number; fn: number } & Scores;
+  categories: EvalCategoryResult[];
+  clips: EvalClip[];
+  sweeps: EvalSweep[];
+}
+
+export interface EvalStatus {
+  state: "idle" | "running" | "done" | "failed";
+  step?: number;
+  total?: number;
+  message?: string;
+  updated_at?: string;
+}
+
+const JSON_HEADERS = { "Content-Type": "application/json" };
+const labelUrl = (video: string) => `/evaluation/labels/${encodeURIComponent(video)}`;
+
+export const evalApi = {
+  categories: () =>
+    request<{ categories: EvalCategory[]; tolerance_sec: number; video_roots: string[] }>("/evaluation/categories"),
+  labels: async () => (await request<{ labels: LabelSummary[] }>("/evaluation/labels")).labels,
+  label: (video: string) => request<VideoLabel>(labelUrl(video)),
+  saveLabel: (video: string, body: { events: LabelEvent[]; complete: boolean; duration_sec: number | null }) =>
+    request<VideoLabel>(labelUrl(video), { method: "PUT", headers: JSON_HEADERS, body: JSON.stringify(body) }),
+  report: async (): Promise<EvalReport | null> => {
+    const response = await send("/evaluation/report");
+    if (response.status === 404) return null;
+    if (!response.ok) throw new Error(await errorDetail(response));
+    return response.json();
+  },
+  run: (videoRoots: string[]) =>
+    request<{ started: boolean; video_roots: string[] }>("/evaluation/run", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ video_roots: videoRoots }),
+    }),
+  status: () => request<EvalStatus>("/evaluation/status"),
+};
