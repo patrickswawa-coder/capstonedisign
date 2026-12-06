@@ -127,25 +127,26 @@ def load_region_links(link_dir, bbox, cache_dir=None):
     if shp is None:
         raise FileNotFoundError(f"MOCT_LINK.shp를 찾을 수 없습니다: {link_dir}")
 
-    reader = shapefile.Reader(str(shp), encoding="cp949")
-    fields = [f[0] for f in reader.fields[1:]]
     links = []
-    for rec in reader.iterShapeRecords(bbox=list(bbox)):
-        attrs = dict(zip(fields, rec.record))
-        points = [list(map(float, p)) for p in rec.shape.points]
-        if len(points) < 2:
-            continue
-        try:
-            max_spd = float(attrs.get("MAX_SPD") or 0)
-        except ValueError:
-            max_spd = 0.0
-        links.append({
-            "id": str(attrs.get("LINK_ID", "")),
-            "name": str(attrs.get("ROAD_NAME", "")).strip(),
-            "rank": str(attrs.get("ROAD_RANK", "")),
-            "max_spd": max_spd if max_spd > 0 else None,
-            "points": points,
-        })
+    # 다 읽으면 파일을 닫는다 (Windows는 열린 파일을 옮기거나 지울 수 없다)
+    with shapefile.Reader(str(shp), encoding="cp949") as reader:
+        fields = [f[0] for f in reader.fields[1:]]
+        for rec in reader.iterShapeRecords(bbox=list(bbox)):
+            attrs = dict(zip(fields, rec.record))
+            points = [list(map(float, p)) for p in rec.shape.points]
+            if len(points) < 2:
+                continue
+            try:
+                max_spd = float(attrs.get("MAX_SPD") or 0)
+            except ValueError:
+                max_spd = 0.0
+            links.append({
+                "id": str(attrs.get("LINK_ID", "")),
+                "name": str(attrs.get("ROAD_NAME", "")).strip(),
+                "rank": str(attrs.get("ROAD_RANK", "")),
+                "max_spd": max_spd if max_spd > 0 else None,
+                "points": points,
+            })
 
     stamp = "_".join(str(int(v)) for v in bbox)
     (cache_dir / f"links_{stamp}.json").write_text(
