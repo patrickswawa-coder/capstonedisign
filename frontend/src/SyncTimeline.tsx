@@ -22,6 +22,8 @@ interface Props {
   accelSeries: [number, number][];
   speedSeries: [number, number, number | null][];
   selectedId: string | null;
+  // 영상 AI가 실제로 본 구간의 끝(초). 그 뒤는 영상 이벤트 줄에 빗금으로 표시
+  analyzedUntil?: number;
   onSelect: (event: TimelineEvent) => void;
   onSeek: (time: number) => void;
 }
@@ -34,7 +36,7 @@ export function riskTone(score: number) {
 }
 
 export default function SyncTimeline(props: Props) {
-  const { duration, current, events, matches, accelSeries, speedSeries, selectedId, onSelect, onSeek } = props;
+  const { duration, current, events, matches, accelSeries, speedSeries, selectedId, analyzedUntil, onSelect, onSeek } = props;
   const span = Math.max(duration, 1);
   const x = (t: number) => (Math.min(span, Math.max(0, t)) / span) * 1000;
   const pct = (t: number) => `${(x(t) / 10).toFixed(3)}%`;
@@ -128,7 +130,21 @@ export default function SyncTimeline(props: Props) {
         {row(
           "영상 이벤트",
           "h-8",
-          videoEvents.length ? videoEvents.map((e) => marker(e, "top-1/2 -translate-y-1/2")) : empty("감지 없음")
+          <>
+            {analyzedUntil != null && analyzedUntil < span - 1 && (
+              <div
+                title={`영상 AI는 앞 ${Math.round(analyzedUntil)}초까지만 분석합니다`}
+                className="absolute inset-y-0 right-0 flex items-center justify-end overflow-hidden pr-2 text-[11px] text-mute"
+                style={{
+                  left: pct(analyzedUntil),
+                  backgroundImage: "repeating-linear-gradient(135deg, #243041 0 6px, transparent 6px 12px)",
+                }}
+              >
+                <span className="rounded bg-track px-1.5">분석 범위 밖</span>
+              </div>
+            )}
+            {videoEvents.length ? videoEvents.map((e) => marker(e, "top-1/2 -translate-y-1/2")) : empty("감지 없음")}
+          </>
         )}
 
         {row(

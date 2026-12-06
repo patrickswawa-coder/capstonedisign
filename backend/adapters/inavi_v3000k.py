@@ -17,16 +17,19 @@
 # ffmpeg 없이 MP4 구조를 직접 읽는다.
 #
 # 사용법 (프로젝트 최상위에서)
-#   python scripts\convert_inavi.py test_videos\inavi\event
-#   python scripts\convert_inavi.py test_videos\inavi\event\EVT_2026_11_14_09_29_09_F.mp4
+#   python backend\adapters\inavi_v3000k.py test_videos\inavi\event
+#   python backend\adapters\inavi_v3000k.py EVT_2026_11_14_09_29_09_F.mp4
+#   파일 이름에 녹화 시각이 없으면 --start 2026-11-14T09:29:09+09:00 처럼 직접 준다.
 #
 # 영상 옆에 <영상이름>_sensor.csv 를 만든다.
-# (run_demo.py 는 같은 이름의 _sensor.csv 를 자동으로 함께 올린다)
 #
-# CSV 열: time(영상 시작부터 초), ax(앞뒤 g), ay(좌우 g), az(위아래 g)
-#        + recorded_at(파일 이름에서 읽은 녹화 시작 시각, 첫 줄에만)
+# 출력은 뷰게라 변환기와 같은 표준 Telemetry CSV (서버 POST /analysis에 그대로 올림)
+#   timestamp(UTC ISO), speed, latitude, longitude, heading (GPS 없음 → 빈칸),
+#   accel_x(앞뒤 g, 가속 +), accel_y(좌우 g), accel_z(위아래 g), source
+#   timestamp = 녹화 시작 시각(파일 이름, 한국 시간) + 영상 안 시각
 # =========================================================
 
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import argparse
 import re
@@ -35,7 +38,11 @@ import sys
 
 
 COUNTS_PER_G_DEFAULT = 512.0
-FILE_TIME = re.compile(r"(\d{4})_(\d{2})_(\d{2})_(\d{2})_(\d{2})_(\d{2})")
+KST = timezone(timedelta(hours=9))
+# EVT_2026_11_14_09_29_09_F.mp4 / REC_20261114_092909_F.mp4 모두 읽는다
+FILE_TIME = re.compile(
+    r"(\d{4})[_-]?(\d{2})[_-]?(\d{2})[_-](\d{2})[_-]?(\d{2})[_-]?(\d{2})"
+)
 
 
 # ---------------------------------------------------------
@@ -188,15 +195,39 @@ def parse_gsensor(samples):
 
 
 def recorded_at(path):
-    m = FILE_TIME.search(path.name)
+    """파일 이름의 녹화 시작 시각(한국 시간). 없으면 None."""
+    m = FILE_TIME.search(Path(path).name)
     if not m:
-        return ""
-    y, mo, d, h, mi, s = m.groups()
-    return f"{y}-{mo}-{d}T{h}:{mi}:{s}+09:00"
+        return None
+    try:
+        return datetime(*(int(v) for v in m.groups()), tzinfo=KST)
+    except ValueError:
+        return None
 
 
-def convert(path):
+def parse_start(text):
+    """--start 값. 시간대가 없으면 한국 시간으로 본다."""
+    value = datetime.fromisoformat(text.strip().replace("Z", "+00:00"))
+    return value if value.tzinfo else value.replace(tzinfo=KST)
+
+
+def write_telemetry_csv(out, rows, start):
+    """rows: (영상 안 초, 앞뒤 g, 좌우 g, 위아래 g) / start: 녹화 시작 시각"""
+    with open(out, "w", encoding="utf-8", newline="") as f:
+        f.write("timestamp,speed,latitude,longitude,heading,accel_x,accel_y,accel_z,source\n")
+        for t, ax, ay, az in rows:
+            utc = (start + timedelta(seconds=t)).astimezone(timezone.utc)
+            stamp = utc.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+            f.write(f"{stamp},,,,,{ax:.4f},{ay:.4f},{az:.4f},dashcam\n")
+
+
+def convert(path, start=None):
     path = Path(path)  # 문자열 경로도 받기
+    start = start or recorded_at(path)
+    if start is None:
+        print(f"  건너뜀: {path.name} (파일 이름에 녹화 시각이 없음. --start 로 직접 지정)")
+        return None
+
     with open(path, "rb") as f:
         samples = text_track_samples(f)
     rows = parse_gsensor(samples)
@@ -205,11 +236,7 @@ def convert(path):
         return None
 
     out = path.with_name(path.stem + "_sensor.csv")
-    start = recorded_at(path)
-    with open(out, "w", encoding="utf-8", newline="") as f:
-        f.write("time,ax,ay,az,recorded_at\n")
-        for i, (t, ax, ay, az) in enumerate(rows):
-            f.write(f"{t:.3f},{ax:.4f},{ay:.4f},{az:.4f},{start if i == 0 else ''}\n")
+    write_telemetry_csv(out, rows, start)
 
     duration = rows[-1][0] - rows[0][0]
     rate = (len(rows) - 1) / duration if duration > 0 else 0
@@ -220,10 +247,19 @@ def convert(path):
 def main():
     parser = argparse.ArgumentParser(description="아이나비 블랙박스 영상의 G센서를 RiskZero 센서 CSV로 변환")
     parser.add_argument("target", help="영상 파일 또는 영상이 든 폴더")
+    parser.add_argument(
+        "--start",
+        help="녹화 시작 시각 (파일 이름에 없을 때, 예: 2026-11-14T09:29:09+09:00)",
+    )
     args = parser.parse_args()
 
+    try:
+        start = parse_start(args.start) if args.start else None
+    except ValueError:
+        sys.exit(f"--start 형식이 올바르지 않습니다: {args.start}")
+
     target = Path(args.target)
-    files = sorted(target.glob("*.mp4")) if target.is_dir() else [target]
+    files = sorted({*target.glob("*.mp4"), *target.glob("*.MP4")}) if target.is_dir() else [target]
     files = [p for p in files if p.is_file()]
     if not files:
         sys.exit(f"영상 파일이 없습니다: {target}")
@@ -231,7 +267,7 @@ def main():
     done = 0
     for path in files:
         try:
-            if convert(path):
+            if convert(path, start):
                 done += 1
         except Exception as error:
             print(f"  실패: {path.name} ({error})")

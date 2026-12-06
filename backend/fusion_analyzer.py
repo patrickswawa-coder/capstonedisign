@@ -1,5 +1,14 @@
 # RiskZero Risk Fusion 분석 모듈
 # 영상 분석 결과 + 센서 분석 결과 융합
+#
+# 시간 기준
+#   영상 이벤트 timestamp : 영상 시작부터 초
+#   센서 이벤트 timestamp : Telemetry CSV 첫 기록부터 초
+#   두 시작 시각이 다르면 sensor_offset_sec(= Telemetry 시작 - 영상 시작, 초)를
+#   넘겨 받아 센서 시각을 영상 시간축으로 옮긴 뒤 비교한다.
+#
+# matched_events의 video_event_index / sensor_event_index는
+# 각 입력 risk_events 목록 안의 위치다. (DB 이벤트를 정확히 이어 주는 데 쓴다)
 
 from pathlib import Path
 import json
@@ -21,7 +30,8 @@ MATCH_THRESHOLD_SECONDS = 1.0
 def analyze_fusion(
     video_result: dict,
     sensor_result: dict,
-    output_path: str
+    output_path: str,
+    sensor_offset_sec: float = 0.0,
 ) -> dict:
 
     # -----------------------------------------------------
@@ -68,7 +78,7 @@ def analyze_fusion(
     # 영상 이벤트와 센서 이벤트 시간 기준 매칭
     # =====================================================
 
-    for video_event in video_events:
+    for video_index, video_event in enumerate(video_events):
 
         video_timestamp = float(
             video_event.get(
@@ -93,12 +103,13 @@ def analyze_fusion(
                 continue
 
 
+            # 영상 시간축으로 옮긴 센서 시각
             sensor_timestamp = float(
                 sensor_event.get(
                     "timestamp",
                     0.0
                 )
-            )
+            ) + sensor_offset_sec
 
 
             time_difference = abs(
@@ -176,12 +187,17 @@ def analyze_fusion(
 
                 "video_timestamp": video_timestamp,
 
+                # 센서 자신의 시간축(CSV 첫 기록 기준) 값
                 "sensor_timestamp": float(
                     sensor_event.get(
                         "timestamp",
                         0.0
                     )
                 ),
+
+                "video_event_index": video_index,
+
+                "sensor_event_index": best_sensor_index,
 
                 "time_difference": round(
                     best_time_difference,
@@ -318,7 +334,9 @@ def analyze_fusion(
 
         "unmatched_sensor_events": unmatched_sensor_events,
 
-        "overall_risk_score": overall_risk_score
+        "overall_risk_score": overall_risk_score,
+
+        "sensor_offset_sec": round(sensor_offset_sec, 3)
     }
 
 

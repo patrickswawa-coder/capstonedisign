@@ -19,7 +19,6 @@
 #
 # 모든 판단 기준은 단안 카메라 화면 좌표 기반의 근사치다.
 # 실제 거리(m)나 충돌 확률이 아니다.
-# (이전 Mock 버전은 ai_analyzer_mock.py에 보관)
 # =========================================================
 
 from collections import deque
@@ -985,13 +984,13 @@ def open_video(video_path):
     영상을 연다.
     Windows에서 OpenCV는 경로에 한글이 있으면 파일을 못 여는 경우가 있어
     실패하면 짧은 경로(8.3)나 영문 경로 임시 복사본으로 다시 연다.
-    돌려주는 두 번째 값은 지워야 할 임시 파일 경로(없으면 None).
+    돌려주는 값: (VideoCapture, 실제로 연 경로, 지워야 할 임시 파일 경로 또는 None)
     """
 
     cap = cv2.VideoCapture(str(video_path))
 
     if cap.isOpened():
-        return cap, None
+        return cap, str(video_path), None
 
     cap.release()
 
@@ -1006,7 +1005,7 @@ def open_video(video_path):
             if 0 < length < len(buffer) and buffer.value.isascii():
                 cap = cv2.VideoCapture(buffer.value)
                 if cap.isOpened():
-                    return cap, None
+                    return cap, buffer.value, None
                 cap.release()
         except (OSError, AttributeError):
             pass
@@ -1040,7 +1039,7 @@ def open_video(video_path):
             "영상 파일을 열 수 없습니다. 손상되었거나 지원하지 않는 코덱일 수 있습니다."
         )
 
-    return cap, temp_path
+    return cap, str(temp_path), temp_path
 
 
 # =========================================================
@@ -1262,18 +1261,30 @@ def estimate_road_bottom(cap, fps, total_frames):
     return info, small_frames
 
 
-def rewind(cap, video_path_used):
-    """보정을 위해 읽은 뒤 영상을 처음으로 되돌린다."""
+def estimate_view_separately(source, fps, total_frames):
+    """
+    시야 보정은 같은 영상을 따로 하나 더 열어서 한다.
 
-    cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-    if int(cap.get(cv2.CAP_PROP_POS_FRAMES)) == 0:
-        return cap
+    분석용 영상을 보정에 쓰고 cap.set(CAP_PROP_POS_FRAMES, 0)으로 되돌리면,
+    일부 블랙박스 영상(뷰게라 2560x1440 등)에서는 위치가 0이라고 보고하면서
+    실제로는 600여 프레임 뒤부터 읽혀 이벤트 시각이 20초 넘게 당겨지고
+    영상 뒷부분은 분석되지 않았다. 되감기 대신 따로 열면 이 문제가 없다.
+    """
 
-    cap.release()
-    cap = cv2.VideoCapture(str(video_path_used))
-    if not cap.isOpened():
-        raise RuntimeError("영상을 처음으로 되돌리지 못했습니다.")
-    return cap
+    calib = cv2.VideoCapture(source)
+
+    try:
+        if not calib.isOpened():
+            return {
+                "road_bottom": 1.0,
+                "hood_detected": False,
+                "method": "default",
+                "lines_used": 0,
+                "white_mode": "fixed",
+            }
+        return estimate_view(calib, fps, total_frames)
+    finally:
+        calib.release()
 
 
 # =========================================================
@@ -1299,7 +1310,7 @@ def analyze_video(
     assignment_backend = check_tracker_dependency()
     model = load_model()
 
-    cap, temp_copy = open_video(video_path)
+    cap, source, temp_copy = open_video(video_path)
 
     timeline = []
     object_events = []
@@ -1352,10 +1363,9 @@ def analyze_video(
         print(f"[AI] FPS: {fps:.2f} / 분석 간격: {frame_step}프레임")
 
         # 카메라 시야 보정 (보닛이 보이면 그 위쪽 도로만 기준으로)
-        view_info = estimate_view(cap, fps, total_frames)
+        view_info = estimate_view_separately(source, fps, total_frames)
         road_bottom = view_info["road_bottom"]
         white_mode = view_info["white_mode"]
-        cap = rewind(cap, temp_copy or video_path)
 
         print(
             "[AI] 시야 보정:",

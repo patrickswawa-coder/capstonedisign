@@ -13,12 +13,41 @@ export interface RiskEvent {
   peak_accel_g?: number;
 }
 
+export interface SpeedEvent extends RiskEvent {
+  speed_limit_kmh?: number;
+  max_speed_kmh?: number;
+  duration_sec?: number;
+  road_name?: string;
+}
+
 export interface MatchedEvent {
   video_timestamp: number;
   sensor_timestamp: number;
   video_event_type: string;
   sensor_event_type: string;
   fusion_risk_score: number;
+  video_event_index?: number;
+  sensor_event_index?: number;
+}
+
+export interface FocusArea {
+  event_type: string;
+  label: string;
+  count: number;
+  penalty: number;
+}
+
+export interface SpeedResult {
+  risk_events: SpeedEvent[];
+  // [초, 속도, 제한속도]
+  speed_series?: [number, number, number | null][];
+  speed_summary: {
+    distance_km: number;
+    max_speed_kmh: number;
+    avg_moving_speed_kmh: number;
+    seconds_over_limit: number;
+    seconds_over_limit_plus_20: number;
+  } | null;
 }
 
 export interface Trip {
@@ -26,6 +55,9 @@ export interface Trip {
   status: string;
   error?: string;
   analysis_mode?: string;
+  start_time?: string | null;
+  total_distance?: number | null;
+  video_id?: string | null;
   video_status?: StageStatus;
   sensor_status?: StageStatus;
   fusion_status?: StageStatus;
@@ -36,62 +68,88 @@ export interface Trip {
     vehicle_count: number;
     pedestrian_count: number;
     risk_events: RiskEvent[];
-    analysis_info?: Record<string, unknown>;
+    analysis_info?: { analysis_window_sec?: number; [key: string]: unknown };
   } | null;
   sensor_result?: {
     risk_events: RiskEvent[];
+    // [초, 앞뒤 가속도 g]
     accel_series?: [number, number][];
+    // [초, 속도 km/h] (도로망 과속 판단이 없어도 GPS 속도가 있으면 채워짐)
+    speed_series?: [number, number][];
+    distance_km?: number | null;
+    // 센서 시각 + 이 값 = 영상 시각 (Telemetry 시작 - 영상 시작, 초)
+    video_offset_sec?: number;
     analysis_info?: { min_longitudinal_g?: number | null; max_longitudinal_g?: number | null; [key: string]: unknown };
   } | null;
-  speed_result?: {
-    risk_events: (RiskEvent & { speed_limit_kmh?: number; max_speed_kmh?: number; duration_sec?: number; road_name?: string })[];
-    speed_series?: [number, number, number | null][];
-    speed_summary: {
-      distance_km: number;
-      max_speed_kmh: number;
-      avg_moving_speed_kmh: number;
-      seconds_over_limit: number;
-      seconds_over_limit_plus_20: number;
-    } | null;
-  } | null;
+  speed_result?: SpeedResult | null;
   fusion_result?: {
     matched_events: MatchedEvent[];
     overall_risk_score?: number;
+    warnings?: string[];
   } | null;
   score_result?: {
     safety_score: number;
     grade: string;
     total_penalty: number;
+    penalty_breakdown?: {
+      matched_event_penalty: number;
+      video_event_penalty: number;
+      sensor_event_penalty: number;
+      speed_event_penalty: number;
+    };
   } | null;
   coaching?: {
     summary: string;
     recommendations: string[];
     risk_level?: string;
+    focus_areas?: FocusArea[];
   } | null;
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  let response: Response;
+export interface TripSummary {
+  trip_id: string;
+  start_time: string | null;
+  analysis_mode: string | null;
+  pipeline_status: string;
+  safety_score: number | null;
+  grade: string | null;
+  total_distance: number | null;
+  created_at: string;
+}
+
+const NO_SERVER =
+  "분석 서버에 연결할 수 없습니다. backend 폴더에서 'python -m uvicorn integrated_api:app'으로 서버를 켜 주세요.";
+
+async function errorDetail(response: Response) {
+  if (response.status === 502 || response.status === 503 || response.status === 504) {
+    return "분석 서버가 응답하지 않습니다. 서버가 켜져 있는지 확인해 주세요.";
+  }
   try {
-    response = await fetch(BASE + path, init);
+    const body = await response.json();
+    if (typeof body.detail === "string") return body.detail;
+    // FastAPI 입력값 검사 오류: [{loc: ["path", "trip_id"], msg: "..."}]
+    if (Array.isArray(body.detail) && body.detail.length) {
+      const first = body.detail[0];
+      if (first?.loc?.includes("trip_id")) return "주행 기록을 찾을 수 없습니다. 주소의 trip 값을 확인해 주세요.";
+      return `요청 값이 올바르지 않습니다. (${(first?.loc ?? []).slice(1).join(".")}: ${first?.msg ?? ""})`;
+    }
+    return JSON.stringify(body.detail ?? body);
   } catch {
-    throw new Error(
-      "분석 서버에 연결할 수 없습니다. backend 폴더에서 'python -m uvicorn integrated_api:app'으로 서버를 켜 주세요."
-    );
+    return `서버 오류 (${response.status})`;
   }
-  if (!response.ok) {
-    let detail = `${response.status}`;
-    try {
-      const body = await response.json();
-      detail = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail ?? body);
-    } catch {
-      /* 본문이 JSON이 아니면 상태 코드만 */
-    }
-    if (response.status === 502 || response.status === 504) {
-      throw new Error("분석 서버가 응답하지 않습니다. 서버가 켜져 있는지 확인해 주세요.");
-    }
-    throw new Error(detail);
+}
+
+async function send(path: string, init?: RequestInit): Promise<Response> {
+  try {
+    return await fetch(BASE + path, init);
+  } catch {
+    throw new Error(NO_SERVER);
   }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await send(path, init);
+  if (!response.ok) throw new Error(await errorDetail(response));
   return response.json() as Promise<T>;
 }
 
@@ -101,7 +159,7 @@ function upload(path: string, file: File) {
   return request(path, { method: "POST", body: form });
 }
 
-// 재준 서버(PostgreSQL, integrated_api)의 주행 결과를 화면이 쓰는 모양으로 맞춘다
+// 서버(PostgreSQL, integrated_api)의 주행 결과를 화면이 쓰는 모양으로 맞춘다
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function normalizeTrip(raw: any): Trip {
   if (!raw || !("pipeline_status" in raw) || !Array.isArray(raw.videos)) return raw as Trip;
@@ -109,17 +167,36 @@ function normalizeTrip(raw: any): Trip {
   const failed = raw.pipeline_status === "failed";
   const video = raw.videos[0] ?? {};
   const videoOnly = raw.analysis_mode === "video_only";
-  const stage = (finished: boolean) => (failed ? "failed" : finished ? "completed" : "analyzing");
+
+  // 서버는 단계가 끝날 때마다 저장한다.
+  // 끝난 단계 = 완료, 처음 안 끝난 단계 = 진행 중(실패면 실패), 그 뒤 = 대기
+  const finished: [string, boolean | "skipped"][] = [
+    ["video_status", video.status === "completed" || done],
+    ["sensor_status", videoOnly ? "skipped" : raw.telemetry_result != null || done],
+    ["fusion_status", raw.fusion_result != null],
+    ["score_status", raw.score_result != null],
+    ["coaching_status", raw.coaching != null],
+  ];
+  const stages: Record<string, string | null> = {};
+  let reached = false;
+  for (const [key, state] of finished) {
+    if (state === "skipped") stages[key] = "skipped";
+    else if (state) stages[key] = "completed";
+    else if (!reached) {
+      stages[key] = failed ? "failed" : "analyzing";
+      reached = true;
+    } else stages[key] = null;
+  }
+
   return {
     trip_id: raw.trip_id,
     status: done ? "completed" : failed ? "analysis_failed" : "analysis_running",
     error: raw.error ?? undefined,
     analysis_mode: raw.analysis_mode,
-    video_status: stage(video.status === "completed" || done),
-    sensor_status: videoOnly ? "skipped" : stage(raw.telemetry_result != null || done),
-    fusion_status: stage(raw.fusion_result != null),
-    score_status: stage(raw.score_result != null),
-    coaching_status: stage(raw.coaching != null),
+    start_time: raw.start_time ?? null,
+    total_distance: raw.total_distance ?? null,
+    video_id: video.video_id ?? null,
+    ...stages,
     safety_score: raw.safety_score,
     video_result: video.result ?? null,
     sensor_result: raw.telemetry_result ?? null,
@@ -130,31 +207,22 @@ function normalizeTrip(raw: any): Trip {
   } as Trip;
 }
 
-// 재준 서버의 POST /analysis(한 번에 올리고 분석 시작)를 먼저 쓰고,
+export interface Started {
+  tripId: string;
+  warnings: string[];
+}
+
+// 서버의 POST /analysis(한 번에 올리고 분석 시작)를 먼저 쓰고,
 // 없으면(404) 예전 단계별 API로 올린다.
-async function startIntegrated(video: File, telemetry: File | null): Promise<string | null> {
+async function startIntegrated(video: File, telemetry: File | null): Promise<Started | null> {
   const form = new FormData();
   form.append("video", video);
   if (telemetry) form.append("telemetry", telemetry);
-  let response: Response;
-  try {
-    response = await fetch(BASE + "/analysis", { method: "POST", body: form });
-  } catch {
-    throw new Error("분석 서버에 연결할 수 없습니다. 서버가 켜져 있는지 확인해 주세요.");
-  }
+  const response = await send("/analysis", { method: "POST", body: form });
   if (response.status === 404 || response.status === 405) return null;
-  if (!response.ok) {
-    let detail = `${response.status}`;
-    try {
-      const body = await response.json();
-      detail = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail ?? body);
-    } catch {
-      /* 본문이 JSON이 아님 */
-    }
-    throw new Error(detail);
-  }
+  if (!response.ok) throw new Error(await errorDetail(response));
   const body = await response.json();
-  return body.trip_id as string;
+  return { tripId: body.trip_id as string, warnings: (body.warnings as string[]) ?? [] };
 }
 
 export const api = {
@@ -162,17 +230,28 @@ export const api = {
   uploadVideo: (tripId: string, file: File) => upload(`/trips/${tripId}/video`, file),
   uploadSensor: (tripId: string, file: File) => upload(`/trips/${tripId}/sensor`, file),
   analyze: (tripId: string, videoOnly: boolean) =>
-    request(`/trips/${tripId}/analyze${videoOnly ? "?video_only=true" : ""}`, { method: "POST" }),
+    request(`/trips/${tripId}/analyze${videoOnly ? "?mode=video_only" : ""}`, { method: "POST" }),
   getTrip: async (tripId: string) => normalizeTrip(await request<unknown>(`/trips/${tripId}`)),
 
-  // 영상(+CSV)을 올리고 분석을 시작한다. 돌려주는 값: trip_id
-  start: async (video: File, telemetry: File | null): Promise<string> => {
+  // 최근 분석 기록 (서버가 오래된 버전이면 빈 목록)
+  history: async (): Promise<TripSummary[]> => {
+    const response = await send("/analysis/history?limit=12");
+    if (!response.ok) return [];
+    const body = await response.json();
+    return (body.trips as TripSummary[]) ?? [];
+  },
+
+  // 서버에 저장된 영상 (결과 화면을 다시 열 때 재생용)
+  videoUrl: (videoId: string) => `${BASE}/videos/${videoId}/file`,
+
+  // 영상(+CSV)을 올리고 분석을 시작한다.
+  start: async (video: File, telemetry: File | null): Promise<Started> => {
     const integrated = await startIntegrated(video, telemetry);
     if (integrated) return integrated;
     const { trip_id } = await api.createTrip();
     await api.uploadVideo(trip_id, video);
     if (telemetry) await api.uploadSensor(trip_id, telemetry);
     await api.analyze(trip_id, !telemetry);
-    return trip_id;
+    return { tripId: trip_id, warnings: [] };
   },
 };

@@ -37,7 +37,9 @@ npm install
 npm run dev                              # http://localhost:5173 (/api → 8000)
 ```
 
-- `integrated_api.py`는 `main.py`의 API 전체에 `POST /analysis`(영상과 CSV를 한 번에 올리고 분석 시작)를 더한 것입니다. 웹 화면은 이 API를 먼저 쓰고, 없으면 단계별 API를 씁니다.
+- `integrated_api.py`는 `main.py`의 API 전체에 `POST /analysis`(영상과 CSV를 한 번에 올리고 분석 시작), `GET /analysis/history`(최근 분석 목록), `GET /videos/{video_id}/file`(저장된 영상 재생)을 더한 것입니다. 웹 화면은 이 API를 먼저 쓰고, 없으면 단계별 API를 씁니다.
+- 결과 화면 주소에 `?trip=<trip_id>`가 붙습니다. 새로고침하거나 '최근 분석'에서 다시 열어도 영상(서버에 저장된 파일)과 결과가 그대로 나옵니다.
+- 서버를 8000이 아닌 포트로 켰다면 화면은 `RISKZERO_API_URL=http://127.0.0.1:<포트>`를 주고 `npm run dev`로 켭니다.
 - 과속 판단에는 표준노드링크 `MOCT_LINK` 파일이 필요합니다. `RISKZERO_LINK_DIR` 환경변수, `backend/nodelink`, `바탕화면/블박영상` 순서로 찾고, 없으면 과속만 빼고 분석합니다.
 
 ### VS Code에서 한 번에 실행
@@ -57,13 +59,32 @@ npm run dev                              # http://localhost:5173 (/api → 8000)
 | 아이나비 V3000K | MP4 자막 트랙 (G센서 약 12Hz, GPS 없음) | `adapters/inavi_v3000k.py` |
 
 ```
-python backend/adapters/vugera_vg_eyeq.py <mp4 파일 또는 폴더>
+python backend/adapters/vugera_vg_eyeq.py <mp4 파일 또는 폴더>     # → <영상이름>_telemetry.csv
+python backend/adapters/inavi_v3000k.py <mp4 파일 또는 폴더>      # → <영상이름>_sensor.csv
+#   파일 이름에 녹화 시각이 없으면  --start 2026-11-14T09:29:09+09:00
 ```
+
+두 변환기 모두 같은 표준 Telemetry CSV를 만듭니다. 웹 화면에 영상과 함께 올리면 됩니다.
+
+```
+timestamp,speed,latitude,longitude,heading,accel_x,accel_y,accel_z,source
+2026-11-30T23:57:40.000Z,98.2,37.40552139,126.85984039,,0.0195,-0.0039,0.0273,dashcam
+```
+
+- `timestamp`는 UTC ISO 8601(`Z` 또는 `+09:00`), `speed`는 km/h, `accel_*`는 g (`accel_x` 앞뒤·가속 +, `accel_y` 좌우, `accel_z` 위아래). 없는 값은 빈칸.
+- 분석 모드는 데이터에 따라 정해집니다: `video_only`, `video_gps`(속도·위치만), `video_gsensor`(G센서만, 아이나비), `video_gps_gsensor`.
 
 주의
 - 카톡 등으로 다시 압축한 영상은 GPS·G센서가 지워집니다. 원본을 쓰세요.
-- 뷰게라 영상의 실제 시작 시각은 파일 이름보다 약 2초 늦습니다. CSV 첫 줄 timestamp를 기준으로 씁니다.
-- risk_events의 timestamp는 **각 파일 시작 기준 초**입니다. DB에는 `occurred_at = 녹화 시작 시각 + timestamp`로 넣습니다.
+- 녹화 시작 시각은 파일 이름(`MDR_20261201_085740F`, `EVT_2026_11_14_09_29_09_F`, 한국 시간)에서 읽습니다. 뷰게라처럼 실제 첫 기록이 파일 이름과 10초 안으로 다르면 CSV 첫 줄 timestamp를 씁니다.
+- 시간대 없는 시각을 직접 넣으면 한국 시간으로 봅니다.
+
+### 시간 기준
+
+- 영상 이벤트 timestamp는 **영상 시작부터 초**, 센서·과속 이벤트는 **CSV 첫 기록부터 초**입니다.
+- 두 시작 시각이 다르면 그 차이(`telemetry_result.video_offset_sec` = Telemetry 시작 − 영상 시작)를 영상·센서 묶기(Fusion)와 화면 타임라인에 함께 적용합니다.
+- DB에는 `occurred_at = 각 데이터 시작 시각 + timestamp`로 넣고, Fusion 이벤트는 원래 영상·센서 이벤트를 `matched_event_id`로 서로 잇습니다.
+- 영상 AI는 영상 앞 60초까지만 봅니다 (`ai_analyzer.MAX_SECONDS`). 그 뒤는 타임라인에 '분석 범위 밖'으로 표시됩니다.
 
 ## 위험운전 판단 기준
 
@@ -106,7 +127,7 @@ python backend/adapters/vugera_vg_eyeq.py <mp4 파일 또는 폴더>
 video  = analyze_video(mp4, "video.json")
 sensor = analyze_sensor(telemetry_csv, "sensor.json")
 speed  = analyze_speed(telemetry_csv, "MOCT_LINK 폴더", "speed.json")   # 선택
-fusion = analyze_fusion(video, sensor, "fusion.json")
+fusion = analyze_fusion(video, sensor, "fusion.json", sensor_offset_sec=0.0)  # Telemetry 시작 - 영상 시작(초)
 score  = calculate_safety_score(fusion, speed)
 coach  = generate_coaching(fusion, score)
 ```

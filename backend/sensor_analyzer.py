@@ -28,7 +28,7 @@
 # }
 # =========================================================
 
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 import csv
 import json
@@ -156,6 +156,47 @@ def parse_number(text):
     return value if math.isfinite(value) else math.nan
 
 
+_EPOCH = datetime(1970, 1, 1)
+_DATETIME_FORMATS = (
+    "%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S",
+    "%Y/%m/%d %H:%M:%S.%f", "%Y/%m/%d %H:%M:%S",
+    "%H:%M:%S.%f", "%H:%M:%S",
+)
+
+
+def parse_datetime_seconds(value):
+    """
+    날짜·시각 문자열을 초로 바꾼다 (행끼리 빼서 쓰므로 기준은 상관없음).
+    ISO 8601(2026-11-30T23:57:40.000Z, +09:00 붙은 값 포함)과
+    'YYYY-MM-DD HH:MM:SS', 'HH:MM:SS' 형식을 읽는다.
+    """
+
+    text = str(value).strip()
+    if not text:
+        return math.nan
+
+    parsed = None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        for fmt in _DATETIME_FORMATS:
+            try:
+                parsed = datetime.strptime(text.replace("T", " "), fmt)
+                break
+            except ValueError:
+                continue
+
+    if parsed is None:
+        return math.nan
+
+    # 시간대가 붙은 값은 UTC로 맞춘다.
+    # .timestamp()는 Windows에서 1970년 이전(시각만 있는 값 = 1900년)에 오류가 나므로 직접 뺀다.
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+
+    return (parsed - _EPOCH).total_seconds()
+
+
 def parse_time_column(values):
     """
     시간 열을 '첫 행 기준 경과 초'로 바꾼다.
@@ -188,21 +229,7 @@ def parse_time_column(values):
         return numbers - start, "elapsed_s"
 
     # 날짜·시각 문자열
-    parsed = []
-    for v in values:
-        text = str(v).strip().replace("T", " ").rstrip("Z")
-        stamp = math.nan
-        for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S",
-                    "%Y/%m/%d %H:%M:%S.%f", "%Y/%m/%d %H:%M:%S",
-                    "%H:%M:%S.%f", "%H:%M:%S"):
-            try:
-                stamp = datetime.strptime(text, fmt).timestamp()
-                break
-            except ValueError:
-                continue
-        parsed.append(stamp)
-
-    parsed = np.array(parsed)
+    parsed = np.array([parse_datetime_seconds(v) for v in values])
 
     if np.isfinite(parsed).mean() < 0.9:
         raise ValueError(
@@ -664,6 +691,18 @@ def analyze_sensor(
             for i in range(0, len(grid), step)
         ]
 
+    # 화면 타임라인용 GPS 속도 곡선 (1Hz, km/h)과 이동 거리
+    #   과속 판단(표준노드링크)을 못 해도 속도는 보여 줄 수 있게 따로 만든다.
+    speed_series = []
+    distance_km = None
+    if speed is not None and len(grid) and np.isfinite(speed).mean() > 0.5:
+        speed_series = [
+            [round(float(grid[i]), 1), round(float(speed[i]) * 3.6, 1)]
+            for i in range(0, len(grid), hz)
+            if np.isfinite(speed[i])
+        ]
+        distance_km = round(float(np.nansum(np.clip(speed, 0, None))) / hz / 1000.0, 3)
+
     result = {
         "hard_acceleration_count": len(accel_events),
         "hard_braking_count": len(brake_events),
@@ -672,6 +711,8 @@ def analyze_sensor(
         "risk_events": risk_events,
         "rejected_events": rejected_events,
         "accel_series": accel_series,
+        "speed_series": speed_series,
+        "distance_km": distance_km,
         "analysis_info": {
             **info,
             "duration_sec": round(duration, 2),
