@@ -51,8 +51,8 @@ export interface FocusArea {
 
 export interface SpeedResult {
   risk_events: SpeedEvent[];
-  // [초, 속도, 제한속도]
-  speed_series?: [number, number, number | null][];
+  // [초, 속도, 제한속도, 판단에 쓴 제한속도] — 마지막 값은 제한속도가 내려간 직후에만 제한속도보다 높다
+  speed_series?: [number, number, number | null, (number | null)?][];
   speed_summary: {
     distance_km: number;
     max_speed_kmh: number;

@@ -234,16 +234,20 @@ export default function App() {
     videoRef.current?.play().catch(() => undefined);
   }
 
+  // 과속 판단에 쓴 제한속도 (제한속도가 내려간 직후에는 감속할 여유만큼 높다)
+  const judgedLimits = useMemo(() => (trip?.speed_result?.speed_series ?? []).map((p) => p[3] ?? p[2]), [trip]);
+
   // 재생 위치의 속도와 제한속도 (영상 위에 표시)
   const live = useMemo(() => {
     if (!speedSeries.length || current < speedSeries[0][0] - 1) return null;
-    let point = speedSeries[0];
-    for (const p of speedSeries) {
-      if (p[0] > current) break;
-      point = p;
+    let index = 0;
+    for (let i = 0; i < speedSeries.length; i++) {
+      if (speedSeries[i][0] > current) break;
+      index = i;
     }
-    return { speed: point[1], limit: point[2] };
-  }, [speedSeries, current]);
+    const [, speed, limit] = speedSeries[index];
+    return { speed, limit, judged: judgedLimits[index] ?? limit };
+  }, [speedSeries, judgedLimits, current]);
 
   const busy = phase === "uploading" || phase === "analyzing";
   const done = phase === "done" && trip;
@@ -367,7 +371,7 @@ export default function App() {
               <div className="pointer-events-none absolute top-3 left-3 flex flex-wrap gap-2">
                 <span className="rounded-md bg-bg/85 px-2.5 py-1.5 font-mono text-sm">{Math.round(live.speed)} km/h</span>
                 {live.limit != null && <span className="rounded-md bg-bg/85 px-2.5 py-1.5 font-mono text-sm">제한 {live.limit}</span>}
-                {live.limit != null && live.speed > live.limit + 20 && (
+                {live.limit != null && live.judged != null && live.speed > live.judged + 20 && (
                   <span className="rounded-md bg-warn px-2.5 py-1.5 text-sm font-bold text-[#1a1205]">과속 +{Math.round(live.speed - live.limit)}</span>
                 )}
               </div>

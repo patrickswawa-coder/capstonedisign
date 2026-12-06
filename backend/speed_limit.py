@@ -8,6 +8,13 @@ GPS 위치를 국토교통부 표준노드링크(MOCT_LINK)의 도로에 맞춰
   과속     : 제한속도보다 20km/h 초과. 3초 이내로 끊긴 구간은 한 건으로 본다.
   장기과속 : 제한속도보다 20km/h 초과 상태가 3분 이상 이어진 경우
 
+제한속도가 내려가는 곳 (예: 고속도로 100 → 진출로 60)
+  지도의 도로 경계를 지나자마자 낮은 제한속도를 적용하면, 정상적으로 속도를 줄이며
+  들어가는 차도 처음 몇 초가 과속으로 잡힌다. 그래서 판단에 쓰는 제한속도는
+  초당 7.5km/h씩만 내려가게 한다. 공단 급감속 기준(초당 7.5km/h)이라,
+  급감속 없이 줄여 나가는 운전자는 과속이 아니고 속도를 안 줄이면 몇 초 안에 잡힌다.
+  넘은 속도(+몇 km/h)는 그대로 그 도로의 제한속도 기준으로 적는다.
+
 필요한 파일
   MOCT_LINK.shp / .dbf / .shx / .prj  (https://www.its.go.kr/nodelink/nodelinkRef)
   전국 파일이 크므로, 처음 한 번 주행 지역만 잘라 links_cache 폴더에 저장해 두고 다시 쓴다.
@@ -29,6 +36,7 @@ OVERSPEED_MARGIN_KMH = 20.0      # 제한속도 + 20km/h 초과
 MERGE_GAP_SEC = 3.0              # 3초 이내로 끊기면 한 건
 MIN_OVERSPEED_SEC = 3.0          # 이보다 짧으면 도로 경계·GPS 오차로 보고 버린다
 LONG_OVERSPEED_SEC = 180.0       # 3분 이상이면 장기과속
+SLOWDOWN_KMH_PER_SEC = 7.5       # 제한속도가 내려갈 때 판단 기준이 따라 내려가는 빠르기 (공단 급감속 기준)
 MATCH_RADIUS_M = 30.0            # 이 거리 안의 도로만 후보
 HEADING_TOLERANCE_DEG = 60.0     # 진행 방향과 도로 방향 차이 허용
 NEAR_TIE_M = 10.0                # 가장 가까운 도로와 이 거리 안에 다른 도로가 있으면
@@ -229,12 +237,30 @@ def haversine_m(a, b):
     return 2 * r * math.asin(math.sqrt(h))
 
 
+def apply_slowdown(points):
+    """판단에 쓰는 제한속도(p["allowed"])를 정한다.
+    제한속도가 오르면 바로 따라가고, 내려가면 초당 SLOWDOWN_KMH_PER_SEC씩만 내려간다."""
+    prev_allowed = prev_time = None
+    for p in points:
+        limit = p.get("limit")
+        if limit is None:
+            p["allowed"] = None
+            continue
+        allowed = limit
+        if prev_allowed is not None and limit < prev_allowed:
+            seconds = (p["time"] - prev_time).total_seconds()
+            allowed = max(limit, prev_allowed - SLOWDOWN_KMH_PER_SEC * seconds)
+        p["allowed"] = allowed
+        prev_allowed, prev_time = allowed, p["time"]
+
+
 def find_overspeed(points, start):
     events = []
     current = None
     for p in points:
         limit = p.get("limit")
-        over = limit is not None and p["speed"] > limit + OVERSPEED_MARGIN_KMH
+        allowed = p.get("allowed", limit)
+        over = allowed is not None and p["speed"] > allowed + OVERSPEED_MARGIN_KMH
         t = (p["time"] - start).total_seconds()
         if over:
             if current and t - current["end"] <= MERGE_GAP_SEC:
@@ -311,6 +337,7 @@ def analyze_speed(telemetry_csv, link_dir, output_path=None):
 
     # CSV 첫 기록 시각 기준 (초 단위로 맞춤: GPS 점은 초 단위로 잘려 있다)
     start = first_time.replace(microsecond=0) if first_time is not None else points[0]["time"]
+    apply_slowdown(points)
     events = find_overspeed(points, start)
 
     distance_m = sum(haversine_m(a, b) for a, b in zip(points, points[1:]) if (b["time"] - a["time"]).total_seconds() <= 5)
@@ -319,9 +346,15 @@ def analyze_speed(telemetry_csv, link_dir, output_path=None):
 
     result = {
         "risk_events": events,
-        # 화면 타임라인용 1초 단위 속도·제한속도 [초, 속도, 제한속도]
+        # 화면 타임라인용 1초 단위 [초, 속도, 제한속도, 판단에 쓴 제한속도]
+        # 판단에 쓴 제한속도는 제한속도가 내려간 직후에만 제한속도보다 높다
         "speed_series": [
-            [round((p["time"] - start).total_seconds(), 1), round(p["speed"], 1), p.get("limit")]
+            [
+                round((p["time"] - start).total_seconds(), 1),
+                round(p["speed"], 1),
+                p.get("limit"),
+                round(p["allowed"], 1) if p.get("allowed") is not None else None,
+            ]
             for p in points
         ],
         "speed_summary": {
@@ -337,7 +370,8 @@ def analyze_speed(telemetry_csv, link_dir, output_path=None):
             "matched_ratio": round(matched / len(points), 3),
             "limit_known_ratio": round(with_limit / len(points), 3),
             "links_in_region": len(links),
-            "rule": "제한속도 +20km/h 초과(3초 이내 끊김은 한 건), 3분 이상이면 장기과속",
+            "rule": "제한속도 +20km/h 초과(3초 이내 끊김은 한 건), 3분 이상이면 장기과속, "
+                    "제한속도가 내려가는 곳은 초당 7.5km/h씩 낮춰 적용",
             "source": "국토교통부 표준노드링크 MOCT_LINK.MAX_SPD",
         },
     }
