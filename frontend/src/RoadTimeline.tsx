@@ -82,7 +82,7 @@ export default function RoadTimeline({ duration, current, events, matches, selec
         })}
 
         <span className="absolute top-1/2 left-2 -translate-y-[160%] text-[11px] text-white/70">영상</span>
-        <span className="absolute top-1/2 left-2 translate-y-[60%] text-[11px] text-white/70">G센서</span>
+        <span className="absolute top-1/2 left-2 translate-y-[60%] text-[11px] text-white/70">센서·속도</span>
       </div>
 
       <div className="relative mt-1 h-4 text-[11px] text-mute">

@@ -67,6 +67,20 @@ EVENT_COACHING = {
     "pedestrian_risk": (
         "보행자가 있는 구간에서는 속도를 줄이고 "
         "갑작스러운 보행자 진입에 대비하세요."
+    ),
+
+    "hard_deceleration": (
+        "앞차와 거리를 넉넉히 두어 갑자기 속도를 줄이는 일을 줄이세요."
+    ),
+
+    "overspeed": (
+        "제한속도를 지키세요. 특히 나들목·진출로처럼 "
+        "제한속도가 낮아지는 구간에서는 미리 감속하세요."
+    ),
+
+    "long_overspeed": (
+        "제한속도를 넘는 주행이 오래 이어졌습니다. "
+        "크루즈 기능이나 속도 알림을 활용해 제한속도를 유지하세요."
     )
 }
 
@@ -338,6 +352,31 @@ def generate_coaching(
 
 
     # =====================================================
+    # 과속 이벤트 (score_result에 들어 있는 경우)
+    # =====================================================
+
+    speed_events = [
+        d for d in score_result.get("penalty_details", [])
+        if d.get("source") == "speed"
+    ]
+
+    for event in speed_events:
+
+        event_type = event.get("event_type", "overspeed")
+
+        detected_patterns.append({
+            "type": "speed",
+            "event_type": event_type,
+            "risk_score": float(event.get("risk_score", 0.0))
+        })
+
+        add_recommendation(
+            recommendations,
+            EVENT_COACHING.get(event_type, DEFAULT_COACHING)
+        )
+
+
+    # =====================================================
     # 위험 이벤트가 없는 경우
     # =====================================================
 
@@ -364,6 +403,9 @@ def generate_coaching(
         )
         + len(
             unmatched_sensor_events
+        )
+        + len(
+            speed_events
         )
     )
 

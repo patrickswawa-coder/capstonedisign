@@ -44,8 +44,13 @@ import numpy as np
 GRAVITY = 9.80665
 
 # 0.3g 이상이면 '급' 조작으로 본다 (보험사 운전습관 평가에서 흔히 쓰는 수준)
+# 한국교통안전공단 위험운전행동 기준과 맞춤
+#   급가속 : 초당 11km/h 이상 가속  ≈ 0.31g
+#   급제동 : 초당 11km/h 이상 감속  ≈ 0.31g
+#   급감속 : 초당 7.5km/h 이상 감속 ≈ 0.21g
 HARD_ACCEL_THRESHOLD = 0.30 * GRAVITY     # 급가속
 HARD_BRAKE_THRESHOLD = 0.30 * GRAVITY     # 급제동 (감속 크기)
+HARD_DECEL_THRESHOLD = 0.21 * GRAVITY     # 급감속 (급제동보다 약한 감속)
 HARD_CORNER_THRESHOLD = 0.30 * GRAVITY    # 급회전 (좌우 가속도 크기)
 
 # 기준을 넘는 상태가 이 시간 이상 이어져야 이벤트 (순간적인 충격·잡음 제외)
@@ -63,6 +68,13 @@ SMOOTH_SEC = 0.5
 # 중력·거치 기울기를 빼기 위한 기준선 길이(초)
 # 급가속·급제동(보통 2~4초)보다 충분히 길어야 신호가 깎이지 않는다
 BASELINE_SEC = 20.0
+
+# GPS 속도로 급가속·급제동 확인
+# 가속도 센서는 과속방지턱·노면 충격에도 순간적으로 크게 튄다.
+# 속도 기록이 있으면, 이벤트 앞뒤로 실제 속도가 이만큼 바뀌었을 때만 인정한다.
+SPEED_CHECK_KMH = 5.0
+SPEED_CHECK_BEFORE_SEC = 1.5
+SPEED_CHECK_AFTER_SEC = 2.5
 
 # 최소 데이터 길이
 MIN_ROWS = 10
@@ -461,6 +473,35 @@ def find_events(times, signal, threshold, event_type, hz, sign=1):
 # FastAPI에서 호출하는 센서 분석 함수
 # =========================================================
 
+def check_with_speed(events, grid, speed, kind):
+    """
+    가속도로 찾은 급가속·급제동을 GPS 속도 변화로 확인한다.
+    돌려주는 값: (인정한 이벤트, 버린 이벤트)
+    """
+    kept, dropped = [], []
+    for event in events:
+        t0 = event["timestamp"]
+        before = speed[(grid >= t0 - SPEED_CHECK_BEFORE_SEC) & (grid <= t0)]
+        after = speed[(grid >= t0) & (grid <= t0 + SPEED_CHECK_AFTER_SEC)]
+        before = before[np.isfinite(before)]
+        after = after[np.isfinite(after)]
+        if len(before) == 0 or len(after) == 0:
+            kept.append(event)
+            continue
+        if kind == "hard_braking":
+            change = (np.max(before) - np.min(after)) * 3.6
+        else:
+            change = (np.max(after) - np.min(before)) * 3.6
+        event["speed_change_kmh"] = round(float(change), 1)
+        if change >= SPEED_CHECK_KMH:
+            event["speed_check"] = "confirmed"
+            kept.append(event)
+        else:
+            event["speed_check"] = "rejected"
+            dropped.append(event)
+    return kept, dropped
+
+
 def analyze_sensor(
     input_path: str,
     output_path: str
@@ -560,7 +601,7 @@ def analyze_sensor(
     # 이벤트 찾기
     # ---------------------------------------------
 
-    accel_events, brake_events, corner_events = [], [], []
+    accel_events, brake_events, corner_events, decel_events = [], [], [], []
 
     if longitudinal is not None:
         accel_events = find_events(
@@ -571,6 +612,32 @@ def analyze_sensor(
             grid, longitudinal, HARD_BRAKE_THRESHOLD,
             "hard_braking", hz, sign=-1,
         )
+        decel_events = [
+            e for e in find_events(
+                grid, longitudinal, HARD_DECEL_THRESHOLD,
+                "hard_deceleration", hz, sign=-1,
+            )
+            if all(abs(e["timestamp"] - b["timestamp"]) > 1.5 for b in brake_events)
+        ]
+
+    rejected_events = []
+    if (
+        longitudinal_source == "accelerometer"
+        and speed is not None
+        and np.isfinite(speed).mean() > 0.5
+    ):
+        accel_events, dropped_a = check_with_speed(
+            accel_events, grid, speed, "hard_acceleration")
+        brake_events, dropped_b = check_with_speed(
+            brake_events, grid, speed, "hard_braking")
+        decel_events, dropped_d = check_with_speed(
+            decel_events, grid, speed, "hard_braking")
+        rejected_events = dropped_a + dropped_b + dropped_d
+        if rejected_events:
+            warnings.append(
+                f"가속도는 기준을 넘었지만 GPS 속도가 거의 바뀌지 않은 "
+                f"{len(rejected_events)}건은 노면 충격으로 보고 뺐습니다."
+            )
 
     if lateral is not None:
         left = find_events(
@@ -584,7 +651,7 @@ def analyze_sensor(
         corner_events = sorted(left + right, key=lambda e: e["timestamp"])
 
     risk_events = sorted(
-        accel_events + brake_events + corner_events,
+        accel_events + brake_events + decel_events + corner_events,
         key=lambda e: e["timestamp"],
     )
 
@@ -592,7 +659,9 @@ def analyze_sensor(
         "hard_acceleration_count": len(accel_events),
         "hard_braking_count": len(brake_events),
         "hard_cornering_count": len(corner_events),
+        "hard_deceleration_count": len(decel_events),
         "risk_events": risk_events,
+        "rejected_events": rejected_events,
         "analysis_info": {
             **info,
             "duration_sec": round(duration, 2),
@@ -604,6 +673,7 @@ def analyze_sensor(
             "thresholds_g": {
                 "hard_acceleration": round(HARD_ACCEL_THRESHOLD / GRAVITY, 2),
                 "hard_braking": round(HARD_BRAKE_THRESHOLD / GRAVITY, 2),
+                "hard_deceleration": round(HARD_DECEL_THRESHOLD / GRAVITY, 2),
                 "hard_cornering": round(HARD_CORNER_THRESHOLD / GRAVITY, 2),
             },
             "max_longitudinal_g": None if longitudinal is None

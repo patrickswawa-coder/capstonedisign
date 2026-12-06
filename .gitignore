@@ -3,29 +3,27 @@
 venv/
 __pycache__/
 *.pyc
+.env
 
-# 서버 실행 중 자동으로 생기는 폴더 (backend/main.py)
+# 서버가 실행 중에 만드는 폴더 (backend/main.py)
 backend/uploads/
 backend/results/
-backend/sensor_uploads/
-backend/sensor_results/
-backend/fusion_results/
-backend/score_results/
-backend/coaching_results/
+backend/*_uploads/
+backend/*_results/
 
-# 테스트 영상, YOLO 가중치 (용량이 커서 GitHub에 올리지 않음)
-test_videos/
-*.pt
-
-# 영상·환경 파일
+# 영상, YOLO 가중치, 도로망 파일 (용량이 커서 올리지 않음)
 *.mp4
 *.avi
 *.mov
-.env
+*.pt
+MOCT_*
+links_cache/
+test_videos/
+
+# 프론트엔드
+frontend/node_modules/
+frontend/dist/
+
 .DS_Store
 Thumbs.db
-
-# 자동 시험 결과
-scripts/demo_result.json
-
-backend/telemetry_uploads/
+*.tsbuildinfo
