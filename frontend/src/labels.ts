@@ -1,0 +1,46 @@
+// 서버 값 → 화면에 보이는 말
+
+export const EVENT_LABEL: Record<string, string> = {
+  front_vehicle_risk: "앞차 급접근",
+  pedestrian_risk: "보행자 근접",
+  lane_departure: "차선 이탈",
+  side_vehicle_risk: "측면 접근",
+  hard_braking: "급제동",
+  hard_acceleration: "급가속",
+  hard_cornering: "급회전",
+  impact: "충격",
+};
+
+export const GRADE_LABEL: Record<string, string> = {
+  excellent: "매우 안전",
+  good: "안전",
+  normal: "보통",
+  caution: "주의",
+  danger: "위험",
+};
+
+export const STAGES: { key: string; label: string }[] = [
+  { key: "video_status", label: "영상 분석" },
+  { key: "sensor_status", label: "G센서 분석" },
+  { key: "fusion_status", label: "영상·센서 묶기" },
+  { key: "score_status", label: "점수 계산" },
+  { key: "coaching_status", label: "코칭 작성" },
+];
+
+export function stageState(value: string | null | undefined): "waiting" | "running" | "done" | "skipped" | "failed" {
+  if (!value || value === "uploaded" || value === "created") return "waiting";
+  if (value === "completed") return "done";
+  if (value === "skipped") return "skipped";
+  if (value === "failed") return "failed";
+  return "running";
+}
+
+export function eventLabel(type: string) {
+  return EVENT_LABEL[type] ?? type;
+}
+
+export function formatTime(seconds: number) {
+  const m = Math.floor(seconds / 60);
+  const s = seconds - m * 60;
+  return `${m}:${s.toFixed(1).padStart(4, "0")}`;
+}
