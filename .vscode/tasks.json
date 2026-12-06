@@ -1,0 +1,41 @@
+{
+  // 처음 한 번: Ctrl+Shift+P → "Python: Select Interpreter" → 가상환경(.venv)의 python 선택
+  // Ctrl+Shift+B  →  "RiskZero 실행" (서버 + 화면을 한 번에 켜고 브라우저를 엽니다)
+  // Ctrl+Shift+P  →  "Tasks: Run Task"  →  "최신 코드 받기" 로 git pull
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "RiskZero 실행",
+      "dependsOn": ["RiskZero 서버", "RiskZero 화면"],
+      "dependsOrder": "parallel",
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": []
+    },
+    {
+      "label": "RiskZero 서버",
+      "type": "process",
+      "command": "${command:python.interpreterPath}",
+      "args": ["-m", "uvicorn", "integrated_api:app", "--port", "8000"],
+      "options": { "cwd": "${workspaceFolder}/backend" },
+      "isBackground": true,
+      "problemMatcher": [],
+      "presentation": { "panel": "dedicated", "group": "riskzero", "reveal": "always" }
+    },
+    {
+      "label": "RiskZero 화면",
+      "type": "shell",
+      "command": "npm run dev -- --open",
+      "options": { "cwd": "${workspaceFolder}/frontend" },
+      "isBackground": true,
+      "problemMatcher": [],
+      "presentation": { "panel": "dedicated", "group": "riskzero", "reveal": "always" }
+    },
+    {
+      "label": "최신 코드 받기",
+      "type": "shell",
+      "command": "git pull",
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    }
+  ]
+}
