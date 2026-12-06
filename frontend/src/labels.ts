@@ -47,3 +47,19 @@ export function formatTime(seconds: number) {
   const s = seconds - m * 60;
   return `${m}:${s.toFixed(1).padStart(4, "0")}`;
 }
+
+// 0:23 처럼 (withTenth면 00:23.0)
+export function formatClock(seconds: number, withTenth = true) {
+  const safe = Math.max(0, seconds);
+  const m = Math.floor(safe / 60);
+  const s = safe - m * 60;
+  const sec = withTenth ? s.toFixed(1).padStart(4, "0") : String(Math.floor(s)).padStart(2, "0");
+  return `${String(m).padStart(2, "0")}:${sec}`;
+}
+
+export const MODE_LABEL: Record<string, string> = {
+  video_only: "영상만",
+  video_gps: "영상 + GPS",
+  video_gps_gsensor: "영상 + G센서 + GPS",
+  video_gsensor: "영상 + G센서",
+};

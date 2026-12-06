@@ -40,10 +40,12 @@ export interface Trip {
   } | null;
   sensor_result?: {
     risk_events: RiskEvent[];
-    analysis_info?: Record<string, unknown>;
+    accel_series?: [number, number][];
+    analysis_info?: { min_longitudinal_g?: number | null; max_longitudinal_g?: number | null; [key: string]: unknown };
   } | null;
   speed_result?: {
     risk_events: (RiskEvent & { speed_limit_kmh?: number; max_speed_kmh?: number; duration_sec?: number; road_name?: string })[];
+    speed_series?: [number, number, number | null][];
     speed_summary: {
       distance_km: number;
       max_speed_kmh: number;
@@ -74,7 +76,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     response = await fetch(BASE + path, init);
   } catch {
     throw new Error(
-      "분석 서버에 연결할 수 없습니다. backend 폴더에서 'python -m uvicorn main:app'으로 서버를 켜 주세요."
+      "분석 서버에 연결할 수 없습니다. backend 폴더에서 'python -m uvicorn integrated_api:app'으로 서버를 켜 주세요."
     );
   }
   if (!response.ok) {
