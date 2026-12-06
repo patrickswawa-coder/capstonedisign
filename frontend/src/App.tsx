@@ -41,7 +41,9 @@ export default function App() {
   const [notices, setNotices] = useState<string[]>([]);
   const [trip, setTrip] = useState<Trip | null>(null);
   const [history, setHistory] = useState<TripSummary[]>([]);
-  const [duration, setDuration] = useState(0);
+  // 재생 중인 영상의 길이. 어느 영상의 길이인지(src)도 같이 기억해서,
+  // 결과만 지우고 같은 영상을 다시 분석할 때도 길이를 잃지 않는다.
+  const [media, setMedia] = useState<{ src: string; duration: number } | null>(null);
   const [current, setCurrent] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [playError, setPlayError] = useState(false);
@@ -123,7 +125,6 @@ export default function App() {
     setMessage(null);
     setNotices([]);
     setUploaded(false);
-    setDuration(0);
     setCurrent(0);
     setPhase("idle");
   }
@@ -246,6 +247,7 @@ export default function App() {
   const score = trip?.score_result;
   const summary = trip?.speed_result?.speed_summary;
   const videoSrc = localVideoUrl ?? (trip?.video_id ? api.videoUrl(trip.video_id) : null);
+  const duration = media && media.src === videoSrc ? media.duration : 0;
   const analyzedUntil = trip?.video_result?.analysis_info?.analysis_window_sec;
   const warnings = [...notices, ...(trip?.fusion_result?.warnings ?? [])];
   const timelineLength =
@@ -319,7 +321,8 @@ export default function App() {
                 className="aspect-video w-full"
                 playsInline
                 onLoadedMetadata={(e) => {
-                  setDuration(e.currentTarget.duration);
+                  const length = e.currentTarget.duration;
+                  setMedia({ src: e.currentTarget.getAttribute("src") ?? "", duration: Number.isFinite(length) ? length : 0 });
                   setPlayError(false);
                   // 고르자마자 재생 (브라우저 자동재생 규칙 때문에 소리는 끈 채로 시작, 영상 아래에서 켤 수 있음)
                   e.currentTarget.muted = true;
