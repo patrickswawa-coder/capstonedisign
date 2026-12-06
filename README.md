@@ -40,6 +40,13 @@ npm run dev                              # http://localhost:5173 (/api → 8000)
 - `integrated_api.py`는 `main.py`의 API 전체에 `POST /analysis`(영상과 CSV를 한 번에 올리고 분석 시작)를 더한 것입니다. 웹 화면은 이 API를 먼저 쓰고, 없으면 단계별 API를 씁니다.
 - 과속 판단에는 표준노드링크 `MOCT_LINK` 파일이 필요합니다. `RISKZERO_LINK_DIR` 환경변수, `backend/nodelink`, `바탕화면/블박영상` 순서로 찾고, 없으면 과속만 빼고 분석합니다.
 
+### VS Code에서 한 번에 실행
+
+1. 저장소 폴더를 VS Code로 연다.
+2. 처음 한 번만: `Ctrl+Shift+P` → **Python: Select Interpreter** → 패키지를 설치한 가상환경의 python 선택
+3. `Ctrl+Shift+B` → **RiskZero 실행**: 서버(8000)와 화면을 같이 켜고 브라우저를 연다.
+4. 최신 코드는 `Ctrl+Shift+P` → **Tasks: Run Task** → **최신 코드 받기** (또는 소스 제어의 동기화 버튼)
+
 ## 입력 데이터
 
 영상은 필수, GPS·G센서는 블랙박스에서 꺼낼 수 있으면 함께 씁니다.
