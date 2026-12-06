@@ -200,9 +200,13 @@ export default function App() {
                 src={videoUrl}
                 controls
                 className="aspect-video w-full"
+                playsInline
                 onLoadedMetadata={(e) => {
                   setDuration(e.currentTarget.duration);
                   setPlayError(false);
+                  // 고르자마자 재생 (브라우저 자동재생 규칙 때문에 소리는 끈 채로 시작, 영상 아래에서 켤 수 있음)
+                  e.currentTarget.muted = true;
+                  e.currentTarget.play().catch(() => undefined);
                 }}
                 onError={() => setPlayError(true)}
                 onTimeUpdate={(e) => setCurrent(e.currentTarget.currentTime)}
