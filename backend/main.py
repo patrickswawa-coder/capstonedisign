@@ -115,11 +115,24 @@ VALID_CAMERAS = {
 }
 
 
-VALID_ANALYSIS_MODES = {
-    "video_only",
-    "video_gps",
-    "video_gps_gsensor",
+# 분석 모드별로 필요한 데이터
+#   video_gsensor : G센서만 있는 블랙박스 (아이나비 V3000K 등, GPS 없음)
+ANALYSIS_MODE_NEEDS = {
+    "video_only": set(),
+    "video_gps": {"gps"},
+    "video_gsensor": {"gsensor"},
+    "video_gps_gsensor": {"gps", "gsensor"},
 }
+
+VALID_ANALYSIS_MODES = set(
+    ANALYSIS_MODE_NEEDS
+)
+
+
+# 시간대가 없는 시각은 한국 시간으로 본다 (국내 블랙박스 기준)
+KST = timezone(
+    timedelta(hours=9)
+)
 
 
 VALID_EVENT_TYPES = {
@@ -153,9 +166,6 @@ CHUNK_SIZE = (
     * 1024
     * 1024
 )
-
-
-FUSION_MATCH_TOLERANCE_SECONDS = 1.0
 
 
 # =========================================================
@@ -248,9 +258,10 @@ def parse_iso_datetime(
             ),
         ) from error
 
+    # integrated_api(POST /analysis)와 같게 한국 시간으로 본다
     if parsed.tzinfo is None:
         parsed = parsed.replace(
-            tzinfo=timezone.utc
+            tzinfo=KST
         )
 
     return parsed.astimezone(
@@ -702,91 +713,49 @@ def determine_analysis_mode(
     trip_id: uuid.UUID,
 ) -> str:
 
-    rows = db.scalars(
+    # 행을 모두 불러오지 않고 DB에서 개수만 센다
+    total, speed_count, location_count, accel_count = db.execute(
+
         select(
-            Telemetry
-        ).where(
+            func.count(Telemetry.telemetry_id),
+            func.count(Telemetry.speed),
+            func.count(Telemetry.latitude).filter(
+                Telemetry.longitude.is_not(None)
+            ),
+            func.count(Telemetry.accel_x).filter(
+                Telemetry.accel_y.is_not(None),
+                Telemetry.accel_z.is_not(None),
+            ),
+        )
+
+        .where(
             Telemetry.trip_id
             == trip_id
         )
-    ).all()
+    ).one()
 
-    total = len(
-        rows
-    )
-
-    if total == 0:
+    if not total:
         return "video_only"
-
-    speed_count = sum(
-
-        1
-
-        for row
-        in rows
-
-        if row.speed
-        is not None
-    )
-
-    location_count = sum(
-
-        1
-
-        for row
-        in rows
-
-        if (
-            row.latitude
-            is not None
-            and
-            row.longitude
-            is not None
-        )
-    )
-
-    accel_count = sum(
-
-        1
-
-        for row
-        in rows
-
-        if (
-            row.accel_x
-            is not None
-            and
-            row.accel_y
-            is not None
-            and
-            row.accel_z
-            is not None
-        )
-    )
 
     threshold = (
         total
         * 0.5
     )
 
-    if (
-        accel_count
-        >= threshold
-    ):
-        return (
-            "video_gps_gsensor"
-        )
+    has_gsensor = accel_count >= threshold
+    has_gps = (
+        speed_count >= threshold
+        or location_count >= threshold
+    )
 
-    if (
-        speed_count
-        >= threshold
-        or
-        location_count
-        >= threshold
-    ):
-        return (
-            "video_gps"
-        )
+    if has_gsensor and has_gps:
+        return "video_gps_gsensor"
+
+    if has_gsensor:
+        return "video_gsensor"
+
+    if has_gps:
+        return "video_gps"
 
     return "video_only"
 
@@ -810,25 +779,15 @@ def validate_requested_mode(
         raise HTTPException(
             status_code=400,
             detail=(
-                "지원하지 않는 "
-                "분석 모드입니다."
+                "지원하지 않는 분석 모드입니다. "
+                f"({', '.join(sorted(VALID_ANALYSIS_MODES))})"
             ),
         )
 
-    level = {
-        "video_only": 0,
-        "video_gps": 1,
-        "video_gps_gsensor": 2,
-    }
-
-    if (
-        level[
-            requested_mode
-        ]
-        >
-        level[
-            automatic_mode
-        ]
+    # 요청한 모드에 필요한 데이터가 실제로 있어야 한다
+    if not (
+        ANALYSIS_MODE_NEEDS[requested_mode]
+        <= ANALYSIS_MODE_NEEDS[automatic_mode]
     ):
         raise HTTPException(
             status_code=409,
@@ -932,7 +891,14 @@ def add_risk_events(
     events: list,
     base_time: datetime,
     video_id: Optional[uuid.UUID] = None,
-) -> None:
+) -> list[RiskEvent]:
+    """
+    분석 결과 이벤트를 RiskEvent로 추가한다.
+    events의 timestamp는 base_time(각 데이터의 시작 시각)부터 초.
+    돌려주는 목록은 events와 같은 순서다. (Fusion 연결에 쓴다)
+    """
+
+    created = []
 
     for item in events:
 
@@ -985,9 +951,9 @@ def add_risk_events(
                 }
             }
 
-        event_type = item.get(
-            "event_type",
-            "unknown",
+        # 과속 이벤트는 최고 속도를 함께 저장
+        speed_kmh = item.get(
+            "max_speed_kmh"
         )
 
         risk_event = RiskEvent(
@@ -1002,10 +968,13 @@ def add_risk_events(
                 occurred_at,
 
             trip_offset_sec=
-                trip_offset_sec,
+                round(trip_offset_sec, 3),
 
             event_type=
-                event_type,
+                item.get(
+                    "event_type",
+                    "unknown",
+                ),
 
             origin=
                 origin,
@@ -1019,7 +988,11 @@ def add_risk_events(
                 ),
 
             speed_kmh=
-                None,
+                (
+                    float(speed_kmh)
+                    if speed_kmh is not None
+                    else None
+                ),
 
             evidence=
                 evidence,
@@ -1032,62 +1005,11 @@ def add_risk_events(
             risk_event
         )
 
-
-# =========================================================
-# 가장 가까운 기존 Risk Event 검색
-# =========================================================
-
-def find_nearest_risk_event(
-    db,
-    trip_id: uuid.UUID,
-    origin: str,
-    event_type: str,
-    target_offset_sec: float,
-    tolerance_sec: float = FUSION_MATCH_TOLERANCE_SECONDS,
-) -> Optional[RiskEvent]:
-
-    candidates = db.scalars(
-
-        select(
-            RiskEvent
+        created.append(
+            risk_event
         )
 
-        .where(
-            RiskEvent.trip_id
-            == trip_id,
-
-            RiskEvent.origin
-            == origin,
-
-            RiskEvent.event_type
-            == event_type,
-        )
-    ).all()
-
-    if not candidates:
-        return None
-
-    nearest_event = min(
-        candidates,
-        key=lambda event:
-            abs(
-                event.trip_offset_sec
-                - target_offset_sec
-            ),
-    )
-
-    difference = abs(
-        nearest_event.trip_offset_sec
-        - target_offset_sec
-    )
-
-    if (
-        difference
-        > tolerance_sec
-    ):
-        return None
-
-    return nearest_event
+    return created
 
 
 # =========================================================
@@ -1095,12 +1017,31 @@ def find_nearest_risk_event(
 #
 # 1. Video 이벤트와 Telemetry 이벤트를 matched_event_id로 연결
 # 2. origin="fusion" 이벤트를 별도로 한 줄 저장
+#
+# fusion_analyzer가 matched_events에 넣어 주는
+# video_event_index / sensor_event_index로 원래 이벤트를 정확히 찾는다.
 # =========================================================
+
+def pick_event(
+    events: list[RiskEvent],
+    index,
+) -> Optional[RiskEvent]:
+
+    if (
+        isinstance(index, int)
+        and 0 <= index < len(events)
+    ):
+        return events[index]
+
+    return None
+
 
 def save_fusion_risk_events(
     db,
     trip: Trip,
     fusion_result: dict,
+    video_events: list[RiskEvent],
+    telemetry_events: list[RiskEvent],
 ) -> None:
 
     matched_events = fusion_result.get(
@@ -1111,173 +1052,84 @@ def save_fusion_risk_events(
     if not matched_events:
         return
 
-    # add_risk_events()에서 추가된 Video / Telemetry 이벤트를
-    # 실제 DB 조회에 사용할 수 있도록 flush
+    # event_id(UUID)를 받아 서로 연결할 수 있도록 flush
     db.flush()
 
     for matched in matched_events:
 
-        video_timestamp = float(
-            matched.get(
-                "video_timestamp",
-                0.0,
-            )
+        video_event = pick_event(
+            video_events,
+            matched.get("video_event_index"),
         )
 
-        telemetry_timestamp = float(
-            matched.get(
-                "sensor_timestamp",
-                matched.get(
-                    "telemetry_timestamp",
-                    0.0,
-                ),
+        telemetry_event = pick_event(
+            telemetry_events,
+            matched.get("sensor_event_index"),
+        )
+
+        if (
+            video_event is None
+            or telemetry_event is None
+        ):
+            logger.warning(
+                "Fusion 이벤트의 원래 이벤트를 찾지 못해 건너뜁니다: %s",
+                matched,
             )
+            continue
+
+        video_event.matched_event_id = (
+            telemetry_event.event_id
+        )
+
+        telemetry_event.matched_event_id = (
+            video_event.event_id
         )
 
         video_event_type = matched.get(
             "video_event_type",
-            "front_vehicle_risk",
+            video_event.event_type,
         )
 
         telemetry_event_type = matched.get(
             "sensor_event_type",
+            telemetry_event.event_type,
+        )
+
+        video_risk_score = float(
             matched.get(
-                "telemetry_event_type",
-                "hard_braking",
-            ),
+                "video_risk_score",
+                video_event.risk_score,
+            )
         )
 
-        video_event = find_nearest_risk_event(
-            db=db,
-            trip_id=trip.trip_id,
-            origin="video",
-            event_type=video_event_type,
-            target_offset_sec=video_timestamp,
+        telemetry_risk_score = float(
+            matched.get(
+                "sensor_risk_score",
+                telemetry_event.risk_score,
+            )
         )
-
-        telemetry_event = find_nearest_risk_event(
-            db=db,
-            trip_id=trip.trip_id,
-            origin="telemetry",
-            event_type=telemetry_event_type,
-            target_offset_sec=telemetry_timestamp,
-        )
-
-        # -------------------------------------------------
-        # 기존 두 이벤트 상호 연결
-        # -------------------------------------------------
-
-        if (
-            video_event is not None
-            and telemetry_event is not None
-        ):
-
-            video_event.matched_event_id = (
-                telemetry_event.event_id
-            )
-
-            telemetry_event.matched_event_id = (
-                video_event.event_id
-            )
-
-            fusion_occurred_at = (
-                video_event.occurred_at
-                + (
-                    telemetry_event.occurred_at
-                    - video_event.occurred_at
-                )
-                / 2
-            )
-
-            fusion_trip_offset_sec = (
-                video_event.trip_offset_sec
-                + telemetry_event.trip_offset_sec
-            ) / 2
-
-            fusion_video_id = (
-                video_event.video_id
-            )
-
-        elif video_event is not None:
-
-            fusion_occurred_at = (
-                video_event.occurred_at
-            )
-
-            fusion_trip_offset_sec = (
-                video_event.trip_offset_sec
-            )
-
-            fusion_video_id = (
-                video_event.video_id
-            )
-
-        elif telemetry_event is not None:
-
-            fusion_occurred_at = (
-                telemetry_event.occurred_at
-            )
-
-            fusion_trip_offset_sec = (
-                telemetry_event.trip_offset_sec
-            )
-
-            fusion_video_id = None
-
-        else:
-
-            if trip.start_time is None:
-                fusion_occurred_at = (
-                    datetime.now(
-                        timezone.utc
-                    )
-                )
-
-                fusion_trip_offset_sec = (
-                    video_timestamp
-                )
-
-            else:
-
-                fusion_trip_offset_sec = (
-                    video_timestamp
-                    + telemetry_timestamp
-                ) / 2
-
-                fusion_occurred_at = (
-                    trip.start_time
-                    + timedelta(
-                        seconds=
-                            fusion_trip_offset_sec
-                    )
-                )
-
-            fusion_video_id = None
 
         fusion_risk_score = float(
             matched.get(
                 "fusion_risk_score",
-                (
-                    float(
-                        matched.get(
-                            "video_risk_score",
-                            0.0,
-                        )
-                    )
-                    +
-                    float(
-                        matched.get(
-                            "sensor_risk_score",
-                            matched.get(
-                                "telemetry_risk_score",
-                                0.0,
-                            ),
-                        )
-                    )
-                )
-                / 2,
+                (video_risk_score + telemetry_risk_score) / 2,
             )
         )
+
+        # 두 이벤트의 가운데 시각
+        fusion_occurred_at = (
+            video_event.occurred_at
+            + (
+                telemetry_event.occurred_at
+                - video_event.occurred_at
+            )
+            / 2
+        )
+
+        fusion_trip_offset_sec = (
+            video_event.trip_offset_sec
+            + telemetry_event.trip_offset_sec
+        ) / 2
 
         # 문서의 허용 event_type을 유지하기 위해
         # Fusion 이벤트는 영상 쪽 이벤트 타입을 대표값으로 사용
@@ -1296,105 +1148,66 @@ def save_fusion_risk_events(
                 telemetry_event_type,
 
             "video_risk_score":
-                float(
-                    matched.get(
-                        "video_risk_score",
-                        0.0,
-                    )
-                ),
+                video_risk_score,
 
             "telemetry_risk_score":
-                float(
-                    matched.get(
-                        "sensor_risk_score",
-                        matched.get(
-                            "telemetry_risk_score",
-                            0.0,
-                        ),
-                    )
-                ),
+                telemetry_risk_score,
 
             "fusion_risk_score":
                 fusion_risk_score,
 
             "video_timestamp":
-                video_timestamp,
+                float(matched.get("video_timestamp", 0.0)),
 
             "telemetry_timestamp":
-                telemetry_timestamp,
+                float(matched.get("sensor_timestamp", 0.0)),
 
             "time_difference":
-                float(
-                    matched.get(
-                        "time_difference",
-                        abs(
-                            video_timestamp
-                            - telemetry_timestamp
-                        ),
-                    )
-                ),
+                float(matched.get("time_difference", 0.0)),
 
             "video_source_event_id":
-                (
-                    str(
-                        video_event.event_id
-                    )
-                    if video_event is not None
-                    else None
-                ),
+                str(video_event.event_id),
 
             "telemetry_source_event_id":
-                (
-                    str(
-                        telemetry_event.event_id
-                    )
-                    if telemetry_event is not None
-                    else None
-                ),
+                str(telemetry_event.event_id),
         }
 
-        fusion_event = RiskEvent(
-
-            trip_id=
-                trip.trip_id,
-
-            video_id=
-                fusion_video_id,
-
-            occurred_at=
-                fusion_occurred_at,
-
-            trip_offset_sec=
-                round(
-                    fusion_trip_offset_sec,
-                    3,
-                ),
-
-            event_type=
-                fusion_event_type,
-
-            origin=
-                "fusion",
-
-            risk_score=
-                fusion_risk_score,
-
-            speed_kmh=
-                (
-                    telemetry_event.speed_kmh
-                    if telemetry_event is not None
-                    else None
-                ),
-
-            evidence=
-                evidence,
-
-            matched_event_id=
-                None,
-        )
-
         db.add(
-            fusion_event
+            RiskEvent(
+
+                trip_id=
+                    trip.trip_id,
+
+                video_id=
+                    video_event.video_id,
+
+                occurred_at=
+                    fusion_occurred_at,
+
+                trip_offset_sec=
+                    round(
+                        fusion_trip_offset_sec,
+                        3,
+                    ),
+
+                event_type=
+                    fusion_event_type,
+
+                origin=
+                    "fusion",
+
+                risk_score=
+                    fusion_risk_score,
+
+                speed_kmh=
+                    telemetry_event.speed_kmh,
+
+                evidence=
+                    evidence,
+
+                matched_event_id=
+                    None,
+            )
         )
 
 
@@ -1514,10 +1327,32 @@ def run_speed_check(
         return None
 
 
+def seconds_between(
+    later: datetime,
+    earlier: datetime,
+) -> float:
+
+    return (
+        later
+        - earlier
+    ).total_seconds()
+
+
 def run_trip_analysis(
     trip_id: str,
     selected_mode: str,
 ) -> None:
+    """
+    영상 → Telemetry(G센서·GPS) → 과속 → Fusion → 점수 → 코칭 순서로 분석한다.
+
+    단계가 끝날 때마다 DB에 저장(commit)해서
+    화면의 진행 상황이 실제 단계를 따라가게 한다.
+
+    시간 기준
+      영상 이벤트       : 영상 시작부터 초
+      Telemetry·과속 이벤트 : Telemetry 첫 기록부터 초
+      두 시작 시각의 차이(sensor_offset_sec)를 Fusion과 화면에 함께 넘긴다.
+    """
 
     db = SessionLocal()
 
@@ -1565,6 +1400,8 @@ def run_trip_analysis(
         )
 
         db.commit()
+
+        warnings: list[str] = []
 
         # -------------------------------------------------
         # 1. 영상 분석
@@ -1631,7 +1468,7 @@ def run_trip_analysis(
                 video_start_time
             )
 
-        add_risk_events(
+        video_events = add_risk_events(
             db=db,
             trip=trip,
             origin="video",
@@ -1646,12 +1483,16 @@ def run_trip_analysis(
                 video.video_id,
         )
 
+        db.commit()
+
         # -------------------------------------------------
-        # 2. Telemetry 분석
+        # 2. Telemetry 분석 (+ 과속)
         # -------------------------------------------------
 
         telemetry_result = None
         speed_result = None
+        telemetry_events: list[RiskEvent] = []
+        sensor_offset_sec = 0.0
 
         if (
             selected_mode
@@ -1673,20 +1514,34 @@ def run_trip_analysis(
                 / f"{trip_uuid}.json"
             )
 
-            telemetry_result = analyze_sensor(
-                input_path=
-                    str(
-                        raw_path
-                    ),
-                output_path=
-                    str(
-                        telemetry_result_path
-                    ),
-            )
+            try:
+                telemetry_result = analyze_sensor(
+                    input_path=
+                        str(
+                            raw_path
+                        ),
+                    output_path=
+                        str(
+                            telemetry_result_path
+                        ),
+                )
 
-            trip.telemetry_result = (
-                telemetry_result
-            )
+            except ValueError as error:
+                # 데이터가 너무 짧거나 열을 읽을 수 없는 CSV:
+                # 영상 분석 결과는 살리고 영상만으로 마무리한다.
+                logger.warning(
+                    "Telemetry 분석을 건너뜁니다: %s",
+                    error,
+                )
+
+                warnings.append(
+                    f"G센서·GPS 기록을 분석하지 못해 영상만으로 평가했습니다. ({error})"
+                )
+
+                selected_mode = "video_only"
+                trip.analysis_mode = selected_mode
+
+        if telemetry_result is not None:
 
             speed_result = run_speed_check(
                 raw_path,
@@ -1715,7 +1570,16 @@ def run_trip_analysis(
                     video_start_time
                 )
 
-            add_risk_events(
+            # Telemetry 시간축 → 영상 시간축으로 옮길 때 더하는 값
+            sensor_offset_sec = round(
+                seconds_between(
+                    telemetry_start_time,
+                    video_start_time,
+                ),
+                3,
+            )
+
+            telemetry_events = add_risk_events(
                 db=db,
                 trip=trip,
                 origin="telemetry",
@@ -1728,12 +1592,16 @@ def run_trip_analysis(
                     telemetry_start_time,
             )
 
+            stored_result = {
+                **telemetry_result,
+                "video_offset_sec": sensor_offset_sec,
+            }
+
             if speed_result is not None:
 
-                trip.telemetry_result = {
-                    **telemetry_result,
-                    "speed_result": speed_result,
-                }
+                stored_result[
+                    "speed_result"
+                ] = speed_result
 
                 add_risk_events(
                     db=db,
@@ -1748,22 +1616,36 @@ def run_trip_analysis(
                         telemetry_start_time,
                 )
 
-        # Video / Telemetry RiskEvent INSERT 반영
-        db.flush()
+            trip.telemetry_result = (
+                stored_result
+            )
+
+            # 주행 거리: 도로망 매칭 결과가 있으면 그것을, 없으면 GPS 속도 적분
+            distance_km = (
+                (speed_result or {}).get("speed_summary") or {}
+            ).get(
+                "distance_km",
+                telemetry_result.get("distance_km"),
+            )
+
+            if distance_km is not None:
+                trip.total_distance = float(distance_km)
+
+            db.commit()
 
         # -------------------------------------------------
         # 3. Risk Fusion
         # -------------------------------------------------
 
+        fusion_result_path = (
+            FUSION_RESULT_DIR
+            / f"{trip_uuid}.json"
+        )
+
         if (
             telemetry_result
             is not None
         ):
-
-            fusion_result_path = (
-                FUSION_RESULT_DIR
-                / f"{trip_uuid}.json"
-            )
 
             fusion_result = analyze_fusion(
                 video_result=
@@ -1776,6 +1658,21 @@ def run_trip_analysis(
                     str(
                         fusion_result_path
                     ),
+
+                sensor_offset_sec=
+                    sensor_offset_sec,
+            )
+
+            # Fusion RiskEvent 저장 및 Source Event 연결
+            save_fusion_risk_events(
+                db=db,
+                trip=trip,
+                fusion_result=
+                    fusion_result,
+                video_events=
+                    video_events,
+                telemetry_events=
+                    telemetry_events,
             )
 
         else:
@@ -1786,36 +1683,24 @@ def run_trip_analysis(
                 )
             )
 
-            save_json(
-                FUSION_RESULT_DIR
-                / f"{trip_uuid}.json",
-                fusion_result,
-            )
+        if warnings:
+            fusion_result[
+                "warnings"
+            ] = warnings
+
+        save_json(
+            fusion_result_path,
+            fusion_result,
+        )
 
         trip.fusion_result = (
             fusion_result
         )
 
-        # -------------------------------------------------
-        # 4. Fusion RiskEvent 저장 및 Source Event 연결
-        # -------------------------------------------------
-
-        if (
-            telemetry_result
-            is not None
-        ):
-
-            save_fusion_risk_events(
-                db=db,
-                trip=trip,
-                fusion_result=
-                    fusion_result,
-            )
-
-        db.flush()
+        db.commit()
 
         # -------------------------------------------------
-        # 5. Safety Score
+        # 4. Safety Score
         # -------------------------------------------------
 
         score_result = (
@@ -1842,7 +1727,7 @@ def run_trip_analysis(
         )
 
         # -------------------------------------------------
-        # 6. Coaching
+        # 5. Coaching
         # -------------------------------------------------
 
         coaching_result = (
@@ -1907,6 +1792,10 @@ def run_trip_analysis(
                         error
                     )
                 )
+
+                for video in trip.videos:
+                    if video.status == "analyzing":
+                        video.status = "failed"
 
                 db.commit()
 
@@ -2577,6 +2466,9 @@ async def upload_telemetry(
         / f"{trip_id}.uploading"
     )
 
+    # 새 파일로 바꾼 뒤 실패하면 그 파일도 지운다 (DB는 rollback되므로)
+    replaced = False
+
     try:
 
         trip = get_trip_or_404(
@@ -2605,6 +2497,8 @@ async def upload_telemetry(
                 raw_path
             ),
         )
+
+        replaced = True
 
         storage_result = (
             store_standard_telemetry(
@@ -2658,6 +2552,11 @@ async def upload_telemetry(
             missing_ok=True
         )
 
+        if replaced:
+            raw_path.unlink(
+                missing_ok=True
+            )
+
         raise
 
     except Exception as error:
@@ -2667,6 +2566,11 @@ async def upload_telemetry(
         temp_path.unlink(
             missing_ok=True
         )
+
+        if replaced:
+            raw_path.unlink(
+                missing_ok=True
+            )
 
         logger.exception(
             "Telemetry 업로드 실패"

@@ -49,10 +49,22 @@ def parse_time(text):
 
 
 def load_points(telemetry_csv):
+    """
+    돌려주는 값: (GPS 점 목록, CSV 첫 기록 시각)
+    이벤트 시각은 'CSV 첫 기록부터 초'로 센서 분석(sensor_analyzer)과 같은 기준을 쓴다.
+    (GPS가 처음 몇 초 잡히지 않아도 시간축이 어긋나지 않도록)
+    """
     points = []
     last_second = None
+    first_time = None
     with open(telemetry_csv, encoding="utf-8-sig") as f:
         for row in csv.DictReader(f):
+            try:
+                when = parse_time(row.get("timestamp") or "")
+            except ValueError:
+                continue
+            if first_time is None or when < first_time:
+                first_time = when
             try:
                 lat = float(row["latitude"])
                 lon = float(row["longitude"])
@@ -61,7 +73,6 @@ def load_points(telemetry_csv):
                 continue
             if not (KOREA_BOUNDS[0] < lat < KOREA_BOUNDS[1] and KOREA_BOUNDS[2] < lon < KOREA_BOUNDS[3]):
                 continue
-            when = parse_time(row["timestamp"])
             second = when.replace(microsecond=0)
             if second == last_second:
                 continue
@@ -74,7 +85,7 @@ def load_points(telemetry_csv):
                 "speed": speed,
                 "heading": float(heading) if heading not in (None, "") else None,
             })
-    return points
+    return points, first_time
 
 
 # ---------------------------------------------------------
@@ -261,7 +272,7 @@ def find_overspeed(points, start):
 
 
 def analyze_speed(telemetry_csv, link_dir, output_path=None):
-    points = load_points(telemetry_csv)
+    points, first_time = load_points(telemetry_csv)
     if len(points) < 2:
         result = {
             "risk_events": [],
@@ -298,7 +309,8 @@ def analyze_speed(telemetry_csv, link_dir, output_path=None):
         else:
             p["limit"] = None
 
-    start = points[0]["time"]
+    # CSV 첫 기록 시각 기준 (초 단위로 맞춤: GPS 점은 초 단위로 잘려 있다)
+    start = first_time.replace(microsecond=0) if first_time is not None else points[0]["time"]
     events = find_overspeed(points, start)
 
     distance_m = sum(haversine_m(a, b) for a, b in zip(points, points[1:]) if (b["time"] - a["time"]).total_seconds() <= 5)

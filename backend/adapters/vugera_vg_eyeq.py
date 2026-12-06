@@ -177,7 +177,8 @@ def main():
     args = parser.parse_args()
 
     target = Path(args.target)
-    files = sorted(target.glob("*.mp4")) + sorted(target.glob("*.MP4")) if target.is_dir() else [target]
+    # Windows는 대소문자를 구분하지 않아 두 패턴이 같은 파일을 찾으므로 중복을 뺀다
+    files = sorted({*target.glob("*.mp4"), *target.glob("*.MP4")}) if target.is_dir() else [target]
     for file in files:
         convert(file)
 

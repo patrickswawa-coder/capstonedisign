@@ -14,6 +14,7 @@ from fastapi import (
     Query,
     UploadFile,
 )
+from fastapi.responses import FileResponse
 from sqlalchemy import select
 
 from main import (
@@ -41,16 +42,23 @@ KST = timezone(timedelta(hours=9))
 MIN_SENSOR_ANALYSIS_ROWS = 10
 TELEMETRY_START_MATCH_SEC = 10.0
 
+# 블랙박스 파일 이름의 녹화 시작 시각
+#   뷰게라 VG-EyeQ : MDR_20261201_085740F.mp4  (YYYYMMDD_HHMMSS)
+#   아이나비 V3000K : EVT_2026_11_14_09_29_09_F.mp4  (YYYY_MM_DD_HH_MM_SS)
+FILENAME_TIME_PATTERN = re.compile(
+    r"(?<!\d)(\d{4})[_-]?(\d{2})[_-]?(\d{2})[_-](\d{2})[_-]?(\d{2})[_-]?(\d{2})(?!\d)"
+)
+
 
 def infer_recorded_start_time_from_filename(
     filename: Optional[str],
 ) -> Optional[datetime]:
     """
-    아이나비 계열 파일명 예:
-        MDR_20261201_085740F.mp4
-        MDR_20261130_222322F.mp4
+    블랙박스 파일명 예:
+        MDR_20261201_085740F.mp4        (뷰게라 VG-EyeQ)
+        EVT_2026_11_14_09_29_09_F.mp4   (아이나비 V3000K)
 
-    파일명의 YYYYMMDD_HHMMSS를 한국시간(KST) 촬영 시작 시각으로 해석한 뒤
+    파일명의 날짜·시각을 한국시간(KST) 촬영 시작 시각으로 해석한 뒤
     UTC datetime으로 변환한다.
 
     패턴을 찾지 못하면 None을 반환한다.
@@ -59,22 +67,16 @@ def infer_recorded_start_time_from_filename(
     if not filename:
         return None
 
-    match = re.search(
-        r"(\d{8})_(\d{6})",
-        filename,
+    match = FILENAME_TIME_PATTERN.search(
+        filename
     )
 
     if match is None:
         return None
 
-    date_text = match.group(1)
-    time_text = match.group(2)
-
     try:
-        local_time = datetime.strptime(
-            f"{date_text}_{time_text}",
-            "%Y%m%d_%H%M%S",
-        ).replace(
+        local_time = datetime(
+            *(int(value) for value in match.groups()),
             tzinfo=KST,
         )
 
@@ -545,13 +547,15 @@ async def create_analysis(
     except HTTPException:
         db.rollback()
 
-        if (
-            telemetry_temp_path
-            is not None
+        # 이번 요청에서 만든 파일은 모두 지운다 (Trip도 rollback되므로)
+        for path in (
+            telemetry_temp_path,
+            telemetry_raw_path,
         ):
-            telemetry_temp_path.unlink(
-                missing_ok=True
-            )
+            if path is not None:
+                path.unlink(
+                    missing_ok=True
+                )
 
         if (
             video_path
@@ -566,13 +570,15 @@ async def create_analysis(
     except Exception as error:
         db.rollback()
 
-        if (
-            telemetry_temp_path
-            is not None
+        # 이번 요청에서 만든 파일은 모두 지운다 (Trip도 rollback되므로)
+        for path in (
+            telemetry_temp_path,
+            telemetry_raw_path,
         ):
-            telemetry_temp_path.unlink(
-                missing_ok=True
-            )
+            if path is not None:
+                path.unlink(
+                    missing_ok=True
+                )
 
         if (
             video_path
@@ -638,6 +644,7 @@ def get_latest_analysis_events(
     origin:
         video
         telemetry
+        speed
         fusion
 
     type:
@@ -659,4 +666,139 @@ def get_latest_analysis_events(
         trip_id=latest_trip_id,
         origin=origin,
         type=type,
+    )
+
+
+
+VIDEO_MEDIA_TYPES = {
+    ".mp4": "video/mp4",
+    ".mov": "video/quicktime",
+    ".avi": "video/x-msvideo",
+    ".mkv": "video/x-matroska",
+}
+
+
+@app.get(
+    "/analysis/history",
+    tags=["User Analysis"],
+    summary="최근 분석 기록 목록 - 화면의 '최근 분석'에서 사용",
+)
+def get_analysis_history(
+    limit: int = Query(
+        default=20,
+        ge=1,
+        le=100,
+    ),
+):
+    """
+    데모 사용자의 최근 주행 분석 목록 (최신순).
+    결과 화면을 다시 열 때 쓴다. (영상을 다시 올리지 않아도 됨)
+    """
+
+    db = SessionLocal()
+
+    try:
+        user = get_demo_user(
+            db
+        )
+
+        trips = db.scalars(
+            select(
+                Trip
+            )
+            .where(
+                Trip.user_id
+                == user.user_id
+            )
+            .order_by(
+                Trip.created_at.desc()
+            )
+            .limit(limit)
+        ).all()
+
+        return {
+            "trips": [
+                {
+                    "trip_id": str(trip.trip_id),
+                    "start_time": (
+                        trip.start_time.isoformat()
+                        if trip.start_time
+                        else None
+                    ),
+                    "analysis_mode": trip.analysis_mode,
+                    "pipeline_status": trip.pipeline_status,
+                    "safety_score": (
+                        float(trip.safety_score)
+                        if trip.safety_score is not None
+                        else None
+                    ),
+                    "grade": (trip.score_result or {}).get("grade"),
+                    "total_distance": trip.total_distance,
+                    "created_at": trip.created_at.isoformat(),
+                }
+                for trip in trips
+            ],
+        }
+
+    finally:
+        db.close()
+
+
+@app.get(
+    "/videos/{video_id}/file",
+    tags=["User Analysis"],
+    summary="업로드한 영상 재생 (결과 화면을 다시 열 때)",
+)
+def get_video_file(
+    video_id: uuid.UUID,
+):
+    """
+    서버에 저장된 원본 영상을 돌려준다.
+    Range 요청을 지원하므로 브라우저에서 바로 재생·이동할 수 있다.
+    """
+
+    db = SessionLocal()
+
+    try:
+        video = db.get(
+            Video,
+            video_id,
+        )
+
+        if video is None:
+            raise HTTPException(
+                status_code=404,
+                detail="영상을 찾을 수 없습니다.",
+            )
+
+        path = Path(
+            video.file_path
+        )
+
+    finally:
+        db.close()
+
+    # 업로드 폴더 안의 파일만 내보낸다
+    try:
+        path.resolve().relative_to(
+            VIDEO_UPLOAD_DIR.resolve()
+        )
+    except ValueError:
+        raise HTTPException(
+            status_code=403,
+            detail="이 영상은 내려받을 수 없습니다.",
+        )
+
+    if not path.is_file():
+        raise HTTPException(
+            status_code=404,
+            detail="영상 파일이 서버에 없습니다.",
+        )
+
+    return FileResponse(
+        path,
+        media_type=VIDEO_MEDIA_TYPES.get(
+            path.suffix.lower(),
+            "application/octet-stream",
+        ),
     )

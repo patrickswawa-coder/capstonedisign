@@ -63,3 +63,38 @@ export const MODE_LABEL: Record<string, string> = {
   video_gps_gsensor: "영상 + G센서 + GPS",
   video_gsensor: "영상 + G센서",
 };
+
+// 점수 감점 출처
+export const PENALTY_LABEL: [key: string, label: string][] = [
+  ["matched_event_penalty", "영상·센서 동시"],
+  ["video_event_penalty", "영상"],
+  ["sensor_event_penalty", "G센서"],
+  ["speed_event_penalty", "과속"],
+];
+
+const KST_FORMAT = new Intl.DateTimeFormat("ko-KR", {
+  timeZone: "Asia/Seoul",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hourCycle: "h23",
+});
+
+// 서버 ISO 시각 → "2026-12-01 08:57:40" (한국 시간)
+export function formatKst(iso: string | null | undefined) {
+  if (!iso) return null;
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return null;
+  const part = Object.fromEntries(KST_FORMAT.formatToParts(date).map((p) => [p.type, p.value]));
+  return `${part.year}-${part.month}-${part.day} ${part.hour}:${part.minute}:${part.second}`;
+}
+
+// 블랙박스 파일 이름의 녹화 시각 → "2026-12-01 08:57:40"
+//   뷰게라: MDR_20261201_085740F.mp4 / 아이나비: EVT_2026_11_14_09_29_09_F.mp4
+export function timeFromFileName(name: string) {
+  const m = name.match(/(?<!\d)(20\d{2})[_-]?(\d{2})[_-]?(\d{2})[_-](\d{2})[_-]?(\d{2})[_-]?(\d{2})(?!\d)/);
+  return m ? `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}:${m[6]}` : null;
+}
