@@ -27,3 +27,5 @@ frontend/dist/
 .DS_Store
 Thumbs.db
 *.tsbuildinfo
+# 정확도 평가 중간 결과 (영상 AI 결과 캐시)
+evaluation/cache/

@@ -311,6 +311,12 @@ export default function App() {
             새 주행 분석
           </button>
         )}
+        <a
+          href="?page=eval"
+          className="flex min-h-11 items-center rounded-lg border border-edge px-4 text-sm text-sub hover:border-data hover:text-text"
+        >
+          정확도 평가
+        </a>
       </header>
 
       <div className="flex flex-wrap gap-4 p-4 sm:px-6">

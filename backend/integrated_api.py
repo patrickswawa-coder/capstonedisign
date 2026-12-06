@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import os
 import re
+import subprocess
+import sys
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -8,6 +11,7 @@ from typing import Optional
 
 from fastapi import (
     BackgroundTasks,
+    Body,
     File,
     Form,
     HTTPException,
@@ -17,6 +21,7 @@ from fastapi import (
 from fastapi.responses import FileResponse
 from sqlalchemy import select
 
+import evaluation
 from main import (
     ALLOWED_VIDEO_EXTENSIONS,
     MAX_TELEMETRY_FILE_SIZE,
@@ -845,3 +850,163 @@ def get_video_file(
             "application/octet-stream",
         ),
     )
+
+
+# =========================================================
+# 정확도 평가: 정답 표시 · 평가 실행 · 결과
+# 평가는 YOLO를 오래 돌리므로 별도 프로세스(evaluation.py)로 실행한다.
+# =========================================================
+
+_evaluation_process: Optional[subprocess.Popen] = None
+EVALUATION_STALE_SEC = 600
+
+
+def evaluation_running() -> bool:
+    return (
+        _evaluation_process is not None
+        and _evaluation_process.poll() is None
+    )
+
+
+@app.get(
+    "/evaluation/categories",
+    tags=["Evaluation"],
+    summary="정답 종류와 기본 영상 폴더",
+)
+def get_evaluation_categories():
+    return {
+        "categories": [
+            {key: category[key] for key in ("key", "label", "source", "hint")}
+            for category in evaluation.CATEGORIES
+        ],
+        "tolerance_sec": evaluation.DEFAULT_TOLERANCE_SEC,
+        "video_roots": [str(path) for path in evaluation.default_video_roots()],
+    }
+
+
+@app.get(
+    "/evaluation/labels",
+    tags=["Evaluation"],
+    summary="정답을 표시한 영상 목록",
+)
+def get_evaluation_labels():
+    return {"labels": evaluation.list_labels()}
+
+
+@app.get(
+    "/evaluation/labels/{video_name}",
+    tags=["Evaluation"],
+    summary="영상 하나의 정답",
+)
+def get_evaluation_label(video_name: str):
+    try:
+        label = evaluation.load_label(video_name)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    return label or {
+        "video": video_name,
+        "duration_sec": None,
+        "complete": False,
+        "events": [],
+        "updated_at": None,
+    }
+
+
+@app.put(
+    "/evaluation/labels/{video_name}",
+    tags=["Evaluation"],
+    summary="영상 하나의 정답 저장",
+)
+def put_evaluation_label(
+    video_name: str,
+    data: dict = Body(...),
+):
+    try:
+        return evaluation.save_label(video_name, data)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+@app.get(
+    "/evaluation/report",
+    tags=["Evaluation"],
+    summary="마지막 평가 결과",
+)
+def get_evaluation_report():
+    report = evaluation.load_report()
+    if report is None:
+        raise HTTPException(status_code=404, detail="아직 평가 결과가 없습니다.")
+    return report
+
+
+@app.post(
+    "/evaluation/run",
+    tags=["Evaluation"],
+    summary="평가 실행 (영상 AI 결과는 저장해 두고 다시 씀)",
+)
+def start_evaluation(
+    data: dict = Body(default={}),
+):
+    global _evaluation_process
+
+    if evaluation_running():
+        raise HTTPException(status_code=409, detail="평가가 이미 실행 중입니다.")
+
+    roots = [
+        str(path).strip()
+        for path in (data.get("video_roots") or [])
+        if str(path).strip()
+    ] or [str(path) for path in evaluation.default_video_roots()]
+
+    if not roots:
+        raise HTTPException(status_code=400, detail="영상이 들어 있는 폴더를 알려 주세요.")
+
+    missing = [root for root in roots if not Path(root).is_dir()]
+    if missing:
+        raise HTTPException(status_code=400, detail=f"폴더를 찾지 못했습니다: {', '.join(missing)}")
+
+    command = [sys.executable, str(Path(evaluation.__file__))]
+    for root in roots:
+        command += ["--videos", root]
+    if data.get("fresh"):
+        command.append("--fresh")
+
+    evaluation.write_progress("running", message="평가 시작")
+    with (evaluation.CACHE_DIR / "evaluation.log").open("w", encoding="utf-8") as log:
+        _evaluation_process = subprocess.Popen(
+            command,
+            cwd=str(evaluation.BACKEND_DIR),
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+        )
+
+    return {"started": True, "video_roots": roots}
+
+
+@app.get(
+    "/evaluation/status",
+    tags=["Evaluation"],
+    summary="평가 진행 상황",
+)
+def get_evaluation_status():
+    progress = evaluation.load_progress() or {"state": "idle"}
+
+    if progress.get("state") == "running" and not evaluation_running():
+        if _evaluation_process is not None:
+            # 프로세스가 끝났는데 '완료'를 남기지 못함 → 실패
+            progress = {
+                **progress,
+                "state": "failed",
+                "message": (
+                    f"평가가 중간에 멈췄습니다 (종료 코드 {_evaluation_process.returncode}). "
+                    "evaluation/cache/evaluation.log 를 확인하세요."
+                ),
+            }
+        else:
+            # 서버를 다시 켠 경우: 오래 소식이 없으면 멈춘 것으로 본다
+            updated = datetime.fromisoformat(progress.get("updated_at") or "1970-01-01T00:00:00+00:00")
+            if (datetime.now(timezone.utc) - updated).total_seconds() > EVALUATION_STALE_SEC:
+                progress = {**progress, "state": "failed", "message": "평가가 멈춘 것 같습니다. 다시 실행해 주세요."}
+
+    return progress
