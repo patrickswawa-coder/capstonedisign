@@ -210,6 +210,8 @@ function normalizeTrip(raw: any): Trip {
 export interface Started {
   tripId: string;
   warnings: string[];
+  // 안내 (예: CSV 대신 영상 안의 GPS·G센서 기록을 꺼내 씀)
+  notices: string[];
 }
 
 // 서버의 POST /analysis(한 번에 올리고 분석 시작)를 먼저 쓰고,
@@ -222,15 +224,19 @@ async function startIntegrated(video: File, telemetry: File | null): Promise<Sta
   if (response.status === 404 || response.status === 405) return null;
   if (!response.ok) throw new Error(await errorDetail(response));
   const body = await response.json();
-  return { tripId: body.trip_id as string, warnings: (body.warnings as string[]) ?? [] };
+  return {
+    tripId: body.trip_id as string,
+    warnings: (body.warnings as string[]) ?? [],
+    notices: (body.notices as string[]) ?? [],
+  };
 }
 
 export const api = {
   createTrip: () => request<{ trip_id: string }>("/trips", { method: "POST" }),
   uploadVideo: (tripId: string, file: File) => upload(`/trips/${tripId}/video`, file),
   uploadSensor: (tripId: string, file: File) => upload(`/trips/${tripId}/sensor`, file),
-  analyze: (tripId: string, videoOnly: boolean) =>
-    request(`/trips/${tripId}/analyze${videoOnly ? "?mode=video_only" : ""}`, { method: "POST" }),
+  // 모드는 서버가 정한다 (CSV가 없으면 영상 안의 GPS·G센서 기록을 먼저 찾아 본다)
+  analyze: (tripId: string) => request(`/trips/${tripId}/analyze`, { method: "POST" }),
   getTrip: async (tripId: string) => normalizeTrip(await request<unknown>(`/trips/${tripId}`)),
 
   // 최근 분석 기록 (서버가 오래된 버전이면 빈 목록)
@@ -251,7 +257,7 @@ export const api = {
     const { trip_id } = await api.createTrip();
     await api.uploadVideo(trip_id, video);
     if (telemetry) await api.uploadSensor(trip_id, telemetry);
-    await api.analyze(trip_id, !telemetry);
-    return { tripId: trip_id, warnings: [] };
+    await api.analyze(trip_id);
+    return { tripId: trip_id, warnings: [], notices: [] };
   },
 };

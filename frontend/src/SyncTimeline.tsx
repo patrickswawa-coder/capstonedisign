@@ -162,7 +162,7 @@ export default function SyncTimeline(props: Props) {
           ) : sensorEvents.length ? (
             sensorEvents.map((e) => marker(e, "top-1/2 -translate-y-1/2"))
           ) : (
-            empty("G센서 기록 없음 · 영상과 함께 CSV를 올리면 표시됩니다")
+            empty("G센서 기록 없음 · 블랙박스 원본 영상이나 CSV가 있으면 표시됩니다")
           )
         )}
 
@@ -182,7 +182,7 @@ export default function SyncTimeline(props: Props) {
               {speedEvents.map((e) => marker(e, "bottom-1"))}
             </>
           ) : (
-            empty("GPS 기록 없음 · 영상과 함께 CSV를 올리면 표시됩니다")
+            empty("GPS 기록 없음 · 블랙박스 원본 영상이나 CSV가 있으면 표시됩니다")
           )
         )}
 

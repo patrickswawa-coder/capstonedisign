@@ -23,6 +23,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import selectinload
 
+from adapters import SOURCE_LABELS, extract_telemetry
 from ai_analyzer import analyze_video
 from coaching_analyzer import generate_coaching
 from database import SessionLocal
@@ -702,6 +703,106 @@ def store_standard_telemetry(
         "last_timestamp":
             last_time.isoformat(),
     }
+
+
+# =========================================================
+# CSV 없이 영상만 올린 경우: 영상 안의 GPS·G센서 기록 꺼내기
+# =========================================================
+
+def attach_video_telemetry(
+    db,
+    trip: Trip,
+    video: Video,
+) -> Optional[dict]:
+    """
+    블랙박스 원본 영상 안에 들어 있는 GPS·G센서 기록을 꺼내
+    업로드된 CSV와 똑같이 Telemetry로 저장한다.
+    (뷰게라: GPS+G센서, 아이나비: G센서. 카톡 등으로 다시 압축한 영상에는 없다)
+
+    뷰게라 기록의 첫 시각은 영상이 실제로 시작한 시각이므로
+    (파일 이름보다 약 2초 늦음) 영상 시작 시각도 그 값으로 맞춘다.
+
+    꺼낼 기록이 없거나 저장하지 못하면 None을 돌려주고, 영상만 분석한다.
+    """
+
+    csv_path = telemetry_file_path(
+        trip.trip_id
+    )
+
+    source = extract_telemetry(
+        video.file_path,
+        csv_path,
+        start=video.recorded_start_time,
+    )
+
+    if source is None:
+        return None
+
+    try:
+        # 저장 중 실패하면 이 부분만 되돌리고 영상 분석은 계속한다
+        with db.begin_nested():
+            storage = store_standard_telemetry(
+                db=db,
+                trip=trip,
+                csv_path=csv_path,
+            )
+    except Exception as error:
+        logger.warning(
+            f"영상 안 기록을 저장하지 못했습니다: {getattr(error, 'detail', error)}"
+        )
+        csv_path.unlink(
+            missing_ok=True
+        )
+        return None
+
+    aligned = False
+    first_text = storage.get(
+        "first_timestamp"
+    )
+
+    if (
+        source == "vugera_vg_eyeq"
+        and first_text
+    ):
+        first_time = datetime.fromisoformat(
+            first_text
+        )
+        if first_time.tzinfo is None:
+            first_time = first_time.replace(
+                tzinfo=timezone.utc
+            )
+        video.recorded_start_time = first_time
+        trip.start_time = first_time
+        aligned = True
+
+    return {
+        **storage,
+        "source": source,
+        "source_label": SOURCE_LABELS.get(
+            source,
+            source,
+        ),
+        "video_start_aligned": aligned,
+    }
+
+
+def trip_has_telemetry(
+    db,
+    trip_id,
+) -> bool:
+
+    return bool(
+        db.scalar(
+            select(
+                func.count(
+                    Telemetry.telemetry_id
+                )
+            ).where(
+                Telemetry.trip_id
+                == trip_id
+            )
+        )
+    )
 
 
 # =========================================================
@@ -2665,6 +2766,21 @@ def request_analysis(
                 ),
             )
 
+        video_telemetry = None
+
+        if (
+            mode != "video_only"
+            and not trip_has_telemetry(
+                db,
+                trip_id,
+            )
+        ):
+            video_telemetry = attach_video_telemetry(
+                db,
+                trip,
+                video,
+            )
+
         automatic_mode = (
             determine_analysis_mode(
                 db,
@@ -2715,6 +2831,9 @@ def request_analysis(
 
             "pipeline_status":
                 "running",
+
+            "video_telemetry":
+                video_telemetry,
         }
 
     finally:
