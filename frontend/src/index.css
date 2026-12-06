@@ -1,0 +1,36 @@
+@import "tailwindcss";
+
+/* RiskZero 색: 도로 표지판 녹색 + 중앙선 노랑 (발표 자료와 같은 색) */
+@theme {
+  --color-sign: #0e5a3a;
+  --color-sign-dark: #0a4430;
+  --color-line: #ffd400;
+  --color-asphalt: #2b2f2e;
+  --color-asphalt-soft: #3a3f3e;
+  --color-ground: #eef1ef;
+  --color-danger: #c8321e;
+  --color-ink: #1d2221;
+  --color-mute: #5d6765;
+
+  --font-sans: "Noto Sans KR", system-ui, sans-serif;
+  --font-sign: "Black Han Sans", "Noto Sans KR", sans-serif;
+}
+
+html,
+body {
+  background: var(--color-ground);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+}
+
+:focus-visible {
+  outline: 3px solid var(--color-line);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+}

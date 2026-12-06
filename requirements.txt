@@ -1,0 +1,10 @@
+# PyTorch(torch, torchvision)는 GPU에 맞게 따로 설치합니다.
+#   RTX 50 시리즈: python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
+fastapi
+uvicorn[standard]
+python-multipart
+opencv-python
+numpy
+ultralytics
+# ByteTrack 추적에 필요 (없으면 ultralytics가 자동 설치를 시도하다 실패할 수 있음)
+lap
