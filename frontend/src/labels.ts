@@ -8,6 +8,9 @@ export const EVENT_LABEL: Record<string, string> = {
   hard_braking: "급제동",
   hard_acceleration: "급가속",
   hard_cornering: "급회전",
+  hard_deceleration: "급감속",
+  overspeed: "과속",
+  long_overspeed: "장기과속",
   impact: "충격",
 };
 

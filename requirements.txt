@@ -1,10 +1,22 @@
 # PyTorch(torch, torchvision)는 GPU에 맞게 따로 설치합니다.
-#   RTX 50 시리즈: python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
+#   예) RTX 50 시리즈: python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
+
+# 서버
 fastapi
 uvicorn[standard]
 python-multipart
+python-dotenv
+
+# 데이터베이스 (PostgreSQL)
+sqlalchemy
+psycopg[binary]
+
+# 영상 분석
 opencv-python
 numpy
 ultralytics
-# ByteTrack 추적에 필요 (없으면 ultralytics가 자동 설치를 시도하다 실패할 수 있음)
-lap
+lap            # ByteTrack 추적. Windows에서 막히면 backend/lap_fallback.py가 대신함
+
+# 과속 판단 (표준노드링크)
+pyshp
+pyproj

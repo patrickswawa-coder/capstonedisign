@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 import logging
 import shutil
 import uuid
@@ -29,6 +30,12 @@ from fusion_analyzer import analyze_fusion
 from models import RiskEvent, Telemetry, Trip, User, Video
 from score_analyzer import calculate_safety_score
 from sensor_analyzer import analyze_sensor
+
+# 과속 판단 (표준노드링크). 라이브러리가 없으면 과속만 빼고 동작한다.
+try:
+    from speed_limit import analyze_speed
+except ImportError:
+    analyze_speed = None
 
 
 # =========================================================
@@ -1461,6 +1468,52 @@ def build_video_only_fusion_result(
 # 전체 분석 Pipeline
 # =========================================================
 
+# =========================================================
+# 과속 판단: GPS 위치를 표준노드링크 도로에 맞춰 제한속도와 비교
+# MOCT_LINK 파일 위치: 환경변수 RISKZERO_LINK_DIR,
+# 없으면 backend/nodelink, 바탕화면/블박영상 순서로 찾는다.
+# =========================================================
+
+def find_link_dir() -> Optional[Path]:
+
+    candidates = []
+    if os.environ.get("RISKZERO_LINK_DIR"):
+        candidates.append(Path(os.environ["RISKZERO_LINK_DIR"]))
+    candidates.append(BASE_DIR / "nodelink")
+    candidates.append(Path.home() / "Desktop" / "블박영상")
+
+    for folder in candidates:
+        if any(folder.glob("MOCT_LINK*.shp")):
+            return folder
+    return None
+
+
+def run_speed_check(
+    telemetry_csv: Path,
+    trip_uuid,
+) -> Optional[dict]:
+
+    if analyze_speed is None:
+        logger.warning("pyshp/pyproj가 없어 과속 판단을 건너뜁니다.")
+        return None
+
+    link_dir = find_link_dir()
+    if link_dir is None:
+        logger.warning("표준노드링크 MOCT_LINK 파일이 없어 과속 판단을 건너뜁니다.")
+        return None
+
+    try:
+        return analyze_speed(
+            str(telemetry_csv),
+            str(link_dir),
+            str(TELEMETRY_RESULT_DIR / f"{trip_uuid}_speed.json"),
+        )
+    except Exception as error:
+        # 위치 열이 없는 CSV(아이나비 등)는 과속만 빼고 계속 진행
+        logger.warning(f"과속 판단 실패: {error}")
+        return None
+
+
 def run_trip_analysis(
     trip_id: str,
     selected_mode: str,
@@ -1598,6 +1651,7 @@ def run_trip_analysis(
         # -------------------------------------------------
 
         telemetry_result = None
+        speed_result = None
 
         if (
             selected_mode
@@ -1634,6 +1688,11 @@ def run_trip_analysis(
                 telemetry_result
             )
 
+            speed_result = run_speed_check(
+                raw_path,
+                trip_uuid,
+            )
+
             telemetry_start_time = db.scalar(
 
                 select(
@@ -1668,6 +1727,26 @@ def run_trip_analysis(
                 base_time=
                     telemetry_start_time,
             )
+
+            if speed_result is not None:
+
+                trip.telemetry_result = {
+                    **telemetry_result,
+                    "speed_result": speed_result,
+                }
+
+                add_risk_events(
+                    db=db,
+                    trip=trip,
+                    origin="speed",
+                    events=
+                        speed_result.get(
+                            "risk_events",
+                            [],
+                        ),
+                    base_time=
+                        telemetry_start_time,
+                )
 
         # Video / Telemetry RiskEvent INSERT 반영
         db.flush()
@@ -1741,7 +1820,8 @@ def run_trip_analysis(
 
         score_result = (
             calculate_safety_score(
-                fusion_result
+                fusion_result,
+                speed_result,
             )
         )
 

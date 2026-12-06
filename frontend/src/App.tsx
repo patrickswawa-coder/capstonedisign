@@ -44,11 +44,8 @@ export default function App() {
     setPhase("uploading");
     setUploaded(false);
     try {
-      const { trip_id } = await api.createTrip();
-      await api.uploadVideo(trip_id, videoFile);
-      if (sensorFile) await api.uploadSensor(trip_id, sensorFile);
+      const trip_id = await api.start(videoFile, sensorFile);
       setUploaded(true);
-      await api.analyze(trip_id, !sensorFile);
       setPhase("analyzing");
 
       const poll = async () => {
@@ -85,7 +82,10 @@ export default function App() {
     const s = (trip.sensor_result?.risk_events ?? []).map((e, i) => ({
       id: `s${i}`, time: e.timestamp, type: e.event_type, score: e.risk_score, origin: "sensor" as const,
     }));
-    return [...v, ...s].sort((a, b) => a.time - b.time);
+    const sp = (trip.speed_result?.risk_events ?? []).map((e, i) => ({
+      id: `p${i}`, time: e.timestamp, type: e.event_type, score: e.risk_score, origin: "sensor" as const,
+    }));
+    return [...v, ...s, ...sp].sort((a, b) => a.time - b.time);
   }, [trip]);
 
   const matches = useMemo(
@@ -144,7 +144,7 @@ export default function App() {
               />
             </label>
             <p className="mt-2 text-xs text-mute">
-              CSV가 없으면 영상만으로 분석합니다. 아이나비 영상은 scripts\convert_inavi.py로 CSV를 만들 수 있습니다.
+              CSV가 없으면 영상만으로 분석합니다. 뷰게라·아이나비 원본은 backend\adapters 변환기로 CSV를 만들 수 있습니다.
             </p>
 
             <button
@@ -240,7 +240,11 @@ export default function App() {
                   <p className="font-sign text-6xl leading-tight text-line">{score ? Math.round(score.safety_score) : "-"}</p>
                   <p className="text-lg font-bold">{score ? GRADE_LABEL[score.grade] ?? score.grade : ""}</p>
                   <p className="mt-3 text-xs text-white/70">
-                    {trip.analysis_mode === "video_only" ? "영상만으로 계산 · 급정지 등 G센서 항목은 빠짐" : "영상과 G센서로 계산"}
+                    {trip.analysis_mode === "video_only"
+                      ? "영상만으로 계산 (급정지 등 G센서 항목 제외)"
+                      : trip.speed_result
+                        ? "영상, G센서, 제한속도로 계산"
+                        : "영상과 G센서로 계산"}
                   </p>
                 </div>
 
@@ -252,6 +256,22 @@ export default function App() {
                   </ul>
                 </div>
               </div>
+
+              {trip.speed_result?.speed_summary && (
+                <div className="grid grid-cols-2 gap-px overflow-hidden rounded-md bg-ground shadow-sm sm:grid-cols-4">
+                  {[
+                    ["주행 거리", `${trip.speed_result.speed_summary.distance_km.toFixed(2)} km`],
+                    ["최고 속도", `${Math.round(trip.speed_result.speed_summary.max_speed_kmh)} km/h`],
+                    ["평균 속도", `${Math.round(trip.speed_result.speed_summary.avg_moving_speed_kmh)} km/h`],
+                    ["제한속도 +20 초과", `${trip.speed_result.speed_summary.seconds_over_limit_plus_20}초`],
+                  ].map(([label, value]) => (
+                    <div key={label} className="bg-white p-4">
+                      <p className="text-xs text-mute">{label}</p>
+                      <p className="mt-1 text-xl font-bold tabular-nums">{value}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
 
               {events.length > 0 && (
                 <div className="overflow-x-auto rounded-md bg-white shadow-sm">
@@ -274,7 +294,7 @@ export default function App() {
                         >
                           <td className="whitespace-nowrap px-3 py-2 sm:px-5 tabular-nums">{formatTime(e.time)}</td>
                           <td className="whitespace-nowrap px-3 py-2 sm:px-5 font-medium">{eventLabel(e.type)}</td>
-                          <td className="whitespace-nowrap px-3 py-2 sm:px-5">{e.origin === "video" ? "영상" : "G센서"}</td>
+                          <td className="whitespace-nowrap px-3 py-2 sm:px-5">{e.origin === "video" ? "영상" : e.id.startsWith("p") ? "GPS·도로" : "G센서"}</td>
                           <td className="whitespace-nowrap px-3 py-2 sm:px-5">
                             <span className="inline-block h-2 rounded bg-danger align-middle" style={{ width: `${Math.round(e.score * 80)}px` }} />
                             <span className="ml-2 tabular-nums">{e.score.toFixed(2)}</span>

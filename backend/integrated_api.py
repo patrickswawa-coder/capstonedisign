@@ -39,6 +39,7 @@ from main import (
 
 KST = timezone(timedelta(hours=9))
 MIN_SENSOR_ANALYSIS_ROWS = 10
+TELEMETRY_START_MATCH_SEC = 10.0
 
 
 def infer_recorded_start_time_from_filename(
@@ -376,6 +377,24 @@ async def create_analysis(
                     csv_path=telemetry_raw_path,
                 )
             )
+
+            # 블랙박스(뷰게라 등)는 실제 첫 기록이 파일 이름 시각보다 몇 초 늦다.
+            # Telemetry가 영상 파일 안에서 나온 경우 그 첫 시각이 더 정확하므로,
+            # 파일 이름 시각과 10초 안으로 가까우면 Telemetry 시각을 쓴다.
+            first_text = telemetry_storage.get("first_timestamp") if telemetry_storage else None
+            if (
+                first_text
+                and recorded_start_time_source == "filename"
+                and video_row.recorded_start_time is not None
+            ):
+                telemetry_first = datetime.fromisoformat(first_text)
+                if telemetry_first.tzinfo is None:
+                    telemetry_first = telemetry_first.replace(tzinfo=timezone.utc)
+                gap = abs((telemetry_first - video_row.recorded_start_time).total_seconds())
+                if gap <= TELEMETRY_START_MATCH_SEC:
+                    video_row.recorded_start_time = telemetry_first
+                    trip.start_time = telemetry_first
+                    recorded_start_time_source = "telemetry"
 
             if (
                 video_row.recorded_start_time
