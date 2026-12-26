@@ -15,14 +15,19 @@
 
 가속도 축 (실제 주행 5건, GPS 속도 변화와 비교해 확인)
   원시 Z : 앞뒤. GPS 속도가 줄 때 같이 음수가 되고 크기도 거의 같다 (5건 모두 상관 0.4~0.8).
-  원시 X, Y : 좌우와 위아래 중 하나씩. 이 5건은 회전이 약해서 아직 어느 쪽인지 확정하지 못했다.
-              X가 좌우일 가능성이 조금 더 높아(회전이 있던 1건 상관 -0.62) 그렇게 둔다.
+  원시 X : 좌우. 688개 영상에서 GPS로 계산한 구심가속도와 상관 0.75 (오른쪽으로 돌 때 +).
+  원시 Y : 위아래. 좌우·앞뒤 어느 쪽과도 거의 무관하고 방지턱에서만 튄다.
   화면 표시줄의 ACC[X Y Z]와 같은 값이다 (원시값 - 512) / 256 g.
 
   저장 기준 (아이나비 변환기와 같게)
     accel_x = 앞뒤 (원시 Z). +면 가속, -면 감속
-    accel_y = 좌우 (원시 X, 잠정)
-    accel_z = 위아래 (원시 Y, 잠정)
+    accel_y = 좌우 (원시 X)
+    accel_z = 위아래 (원시 Y)
+
+GPS 기록에서 조심할 점 (688개 영상, 약 7.5시간으로 확인)
+  - GPS가 끊기면(터널, 지하차도 등) 위치를 0, 0으로 적고 속도는 마지막 값에 멈춰 두는데,
+    상태 표시는 여전히 'A'(정상)다. 이런 줄은 위치·속도를 비워 둔다. 전체의 25%가 이렇다.
+  - GPS 속도·위치는 가속도보다 약 1.5초 늦게 기록된다. 변환할 때 GPS 값을 그만큼 앞으로 당긴다.
 
 출력 열 (재준 Telemetry CSV와 같은 이름)
   timestamp(UTC ISO), speed(km/h), latitude, longitude, heading(도),
@@ -43,6 +48,7 @@ KST = timezone(timedelta(hours=9))
 ACC_ZERO = 512
 ACC_PER_G = 256
 BLOCK_TAG = b"freeGPS "
+GPS_DELAY_SEC = 1.5        # GPS 값이 가속도보다 늦게 기록되는 시간
 
 
 def find_gps_index(data):
@@ -63,6 +69,11 @@ def find_gps_index(data):
                 return pairs
         pos = data.find(b"gps ", pos + 1)
     return []
+
+
+def has_position(lat, lon, speed):
+    """GPS가 끊기면 상태 표시는 'A'인데 위치가 0, 0으로 적힌다."""
+    return all(map(math.isfinite, (lat, lon, speed))) and (abs(lat) > 1 or abs(lon) > 1)
 
 
 def read_blocks(path):
@@ -89,7 +100,7 @@ def read_blocks(path):
             "lat": lat,
             "lon": lon,
             "speed": speed,
-            "gps_ok": block[24:25] == b"A",
+            "gps_ok": block[24:25] == b"A" and has_position(lat, lon, speed),
             # 축 바꾸기: 위 설명 참고
             "ax": (raw_z - ACC_ZERO) / ACC_PER_G,
             "ay": (raw_x - ACC_ZERO) / ACC_PER_G,
@@ -128,6 +139,10 @@ def add_heading(stamped):
     headings = []
 
     for _, row in stamped:
+        if not row["gps_ok"]:
+            prev = last_heading = None
+            headings.append(None)
+            continue
         if prev and (row["lat"], row["lon"]) != (prev["lat"], prev["lon"]) and row["speed"] > 3:
             last_heading = bearing(prev["lat"], prev["lon"], row["lat"], row["lon"])
         if prev is None or (row["lat"], row["lon"]) != (prev["lat"], prev["lon"]):
@@ -135,6 +150,19 @@ def add_heading(stamped):
         headings.append(last_heading)
 
     return headings
+
+
+def gps_rows(stamped):
+    """각 가속도 시각에 맞는 GPS 줄 번호. GPS_DELAY_SEC 뒤에 적힌 값이 그 순간의 값이다.
+    영상 끝이라 뒤 기록이 없으면 None."""
+    times = [when for when, _ in stamped]
+    delay = timedelta(seconds=GPS_DELAY_SEC)
+    result, j = [], 0
+    for when in times:
+        while j < len(times) and times[j] < when + delay:
+            j += 1
+        result.append(j if j < len(times) else None)
+    return result
 
 
 def convert(path, out=None):
@@ -151,14 +179,16 @@ def convert(path, out=None):
 
     with open(out, "w", encoding="utf-8", newline="") as f:
         f.write("timestamp,speed,latitude,longitude,heading,accel_x,accel_y,accel_z,source\n")
-        for (when, row), heading in zip(stamped, headings):
+        for (when, row), j in zip(stamped, gps_rows(stamped)):
             utc = when.astimezone(timezone.utc)
-            gps_ok = row["gps_ok"]
+            gps = stamped[j][1] if j is not None else None
+            heading = headings[j] if j is not None else None
+            gps_ok = gps is not None and gps["gps_ok"]
             fields = [
                 utc.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
-                f"{row['speed']:.1f}" if gps_ok else "",
-                f"{row['lat']:.8f}" if gps_ok else "",
-                f"{row['lon']:.8f}" if gps_ok else "",
+                f"{gps['speed']:.1f}" if gps_ok else "",
+                f"{gps['lat']:.8f}" if gps_ok else "",
+                f"{gps['lon']:.8f}" if gps_ok else "",
                 f"{heading:.2f}" if gps_ok and heading is not None else "",
                 f"{row['ax']:.4f}",
                 f"{row['ay']:.4f}",

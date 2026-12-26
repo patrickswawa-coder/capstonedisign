@@ -76,6 +76,12 @@ SPEED_CHECK_KMH = 5.0
 SPEED_CHECK_BEFORE_SEC = 1.5
 SPEED_CHECK_AFTER_SEC = 2.5
 
+# 속도 기록이 이보다 오래 비면 (터널 등 GPS 끊김) 그 구간은 속도를 모르는 것으로 둔다.
+# 앞뒤 값을 이어 붙이면 '속도가 안 변했다'고 잘못 판단하게 된다.
+SPEED_GAP_SEC = 3.0
+# 확인 구간의 속도가 이 비율보다 적게 남아 있으면 '확인 못 함'으로 둔다.
+SPEED_CHECK_COVERAGE = 0.7
+
 # 최소 데이터 길이
 MIN_ROWS = 10
 MIN_DURATION_SEC = 2.0
@@ -290,6 +296,10 @@ def load_sensor_csv(path):
             )
             speed_unit = "m/s"
 
+    source_idx = find_column(header, ["source"])
+    source = next((v.strip() for v in column(source_idx) if v.strip()), None) \
+        if source_idx is not None else None
+
     idx = find_column(header, HEADING_NAMES)
     if idx is not None:
         columns["heading"] = np.array(
@@ -324,6 +334,7 @@ def load_sensor_csv(path):
         "time_format": time_format,
         "columns_found": sorted(k for k in columns if k != "t"),
         "speed_unit": speed_unit,
+        "source": source,
     }
 
     return columns, info
@@ -342,6 +353,23 @@ def resample(t, values, grid):
         return None
 
     return np.interp(grid, t[ok], values[ok])
+
+
+def blank_gaps(t, values, grid, resampled):
+    """SPEED_GAP_SEC보다 오래 빈 구간과 첫 기록 전·마지막 기록 뒤를 NaN으로 되돌린다.
+    원래 드문드문 기록하는 CSV는 평소 간격의 2.5배까지를 정상으로 본다."""
+
+    known = t[np.isfinite(values)]
+    limit = max(SPEED_GAP_SEC, 2.5 * float(np.median(np.diff(known))))
+    after = np.clip(np.searchsorted(known, grid - 1e-6), 0, len(known) - 1)
+    before = np.clip(after - 1, 0, len(known) - 1)
+    exact = np.abs(known[after] - grid) < 1e-6
+    gap = known[after] - known[before] > limit
+    outside = (grid < known[0] - 1e-6) | (grid > known[-1] + 1e-6)
+
+    out = resampled.copy()
+    out[(gap & ~exact) | outside] = np.nan
+    return out
 
 
 def moving_average(values, window):
@@ -421,7 +449,12 @@ def align_axes(ax, ay, speed_accel):
     if speed_accel is None or ax is None:
         return ax, ay, note
 
+    known = np.isfinite(speed_accel)
+    if known.sum() < MIN_ROWS:
+        return ax, ay, note
+
     def corr(a, b):
+        a, b = a[known], b[known]
         if np.std(a) < 1e-6 or np.std(b) < 1e-6:
             return 0.0
         return float(np.corrcoef(a, b)[0, 1])
@@ -503,17 +536,19 @@ def find_events(times, signal, threshold, event_type, hz, sign=1):
 def check_with_speed(events, grid, speed, kind):
     """
     가속도로 찾은 급가속·급제동을 GPS 속도 변화로 확인한다.
-    돌려주는 값: (인정한 이벤트, 버린 이벤트)
+    돌려주는 값: (인정한 이벤트, 버린 이벤트, GPS가 없어 확인하지 못한 이벤트)
     """
-    kept, dropped = [], []
+    kept, dropped, unknown = [], [], []
     for event in events:
         t0 = event["timestamp"]
         before = speed[(grid >= t0 - SPEED_CHECK_BEFORE_SEC) & (grid <= t0)]
         after = speed[(grid >= t0) & (grid <= t0 + SPEED_CHECK_AFTER_SEC)]
+        coverage = np.isfinite(after).sum() / (SPEED_CHECK_AFTER_SEC * RESAMPLE_HZ)
         before = before[np.isfinite(before)]
         after = after[np.isfinite(after)]
         if len(before) == 0 or len(after) == 0:
-            kept.append(event)
+            event["speed_check"] = "no_gps"
+            unknown.append(event)
             continue
         if kind == "hard_braking":
             change = (np.max(before) - np.min(after)) * 3.6
@@ -523,10 +558,19 @@ def check_with_speed(events, grid, speed, kind):
         if change >= SPEED_CHECK_KMH:
             event["speed_check"] = "confirmed"
             kept.append(event)
+        elif coverage < SPEED_CHECK_COVERAGE:
+            event["speed_check"] = "no_gps"
+            unknown.append(event)
         else:
             event["speed_check"] = "rejected"
             dropped.append(event)
-    return kept, dropped
+    return kept, dropped, unknown
+
+
+def peak_g(pick, values):
+    if not np.isfinite(values).any():
+        return None
+    return round(float(pick(values)) / GRAVITY, 3)
 
 
 def analyze_sensor(
@@ -561,6 +605,11 @@ def analyze_sensor(
         if key in columns
     }
     raw = {k: v for k, v in raw.items() if v is not None}
+    if "speed" in raw:
+        raw["speed"] = blank_gaps(t, columns["speed"], grid, raw["speed"])
+    elif "speed" in columns:
+        # 속도 열은 있는데 GPS가 한 번도 안 잡힌 영상: 확인할 수 없는 상태로 둔다
+        raw["speed"] = np.full(len(grid), np.nan)
 
     warnings = []
 
@@ -601,7 +650,12 @@ def analyze_sensor(
                 ay - moving_median(ay, baseline_window), smooth_window
             )
 
-        ax, ay, axis_note = align_axes(ax, ay, speed_accel)
+        # 블랙박스 변환기는 축을 이미 맞춰 준다. 회전하며 감속하는 짧은 영상에서
+        # 자동 맞춤이 앞뒤와 좌우를 바꿔 버리므로, 축을 모르는 CSV에만 쓴다.
+        if info["source"] == "dashcam":
+            axis_note = "fixed_by_adapter"
+        else:
+            ax, ay, axis_note = align_axes(ax, ay, speed_accel)
 
     longitudinal = ax
     lateral = ay
@@ -648,18 +702,25 @@ def analyze_sensor(
         ]
 
     rejected_events = []
+    unverified_events = []
     if (
         longitudinal_source == "accelerometer"
         and speed is not None
-        and np.isfinite(speed).mean() > 0.5
     ):
-        accel_events, dropped_a = check_with_speed(
+        accel_events, dropped_a, unknown_a = check_with_speed(
             accel_events, grid, speed, "hard_acceleration")
-        brake_events, dropped_b = check_with_speed(
+        brake_events, dropped_b, unknown_b = check_with_speed(
             brake_events, grid, speed, "hard_braking")
-        decel_events, dropped_d = check_with_speed(
+        decel_events, dropped_d, unknown_d = check_with_speed(
             decel_events, grid, speed, "hard_braking")
         rejected_events = dropped_a + dropped_b + dropped_d
+        unverified_events = sorted(
+            unknown_a + unknown_b + unknown_d, key=lambda e: e["timestamp"])
+        if unverified_events:
+            warnings.append(
+                f"GPS가 끊긴 구간의 급가속·급제동 후보 {len(unverified_events)}건은 "
+                f"속도로 확인할 수 없어 점수에 넣지 않았습니다."
+            )
         if rejected_events:
             warnings.append(
                 f"가속도는 기준을 넘었지만 GPS 속도가 거의 바뀌지 않은 "
@@ -689,6 +750,7 @@ def analyze_sensor(
         accel_series = [
             [round(float(grid[i]), 2), round(float(longitudinal[i]) / GRAVITY, 3)]
             for i in range(0, len(grid), step)
+            if np.isfinite(longitudinal[i])
         ]
 
     # 화면 타임라인용 GPS 속도 곡선 (1Hz, km/h)과 이동 거리
@@ -710,6 +772,7 @@ def analyze_sensor(
         "hard_deceleration_count": len(decel_events),
         "risk_events": risk_events,
         "rejected_events": rejected_events,
+        "unverified_events": unverified_events,
         "accel_series": accel_series,
         "speed_series": speed_series,
         "distance_km": distance_km,
@@ -728,11 +791,11 @@ def analyze_sensor(
                 "hard_cornering": round(HARD_CORNER_THRESHOLD / GRAVITY, 2),
             },
             "max_longitudinal_g": None if longitudinal is None
-            else round(float(np.max(longitudinal)) / GRAVITY, 3),
+            else peak_g(np.nanmax, longitudinal),
             "min_longitudinal_g": None if longitudinal is None
-            else round(float(np.min(longitudinal)) / GRAVITY, 3),
+            else peak_g(np.nanmin, longitudinal),
             "max_abs_lateral_g": None if lateral is None
-            else round(float(np.max(np.abs(lateral))) / GRAVITY, 3),
+            else peak_g(np.nanmax, np.abs(lateral)),
             "warnings": warnings,
         },
     }
