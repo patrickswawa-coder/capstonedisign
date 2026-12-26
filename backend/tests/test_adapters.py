@@ -116,20 +116,37 @@ class VugeraTest(TempDirMixin, unittest.TestCase):
         self.assertEqual(first["timestamp"], "2026-11-30T23:57:42.000Z")
         self.assertEqual(rows[1]["timestamp"], "2026-11-30T23:57:42.200Z")  # 1초 안 5개를 고르게
         self.assertEqual(float(first["speed"]), 90.0)
-        self.assertAlmostEqual(float(first["latitude"]), 37.4)
+        # GPS는 1.5초 늦게 적히므로 첫 줄에는 1.5초 뒤(두 번째 초)의 위치가 들어간다
+        self.assertAlmostEqual(float(first["latitude"]), 37.4 + 0.000225)
+        self.assertEqual(rows[-1]["speed"], "")  # 영상 끝 1.5초는 뒤 기록이 없어 비운다
         # 축: 원시 Z → 앞뒤(accel_x), 원시 X → 좌우, 원시 Y → 위아래
         self.assertEqual((float(first["accel_x"]), float(first["accel_y"]), float(first["accel_z"])), (-0.25, 0.0, 1.0))
         self.assertEqual(first["source"], "dashcam")
 
     def test_heading_from_movement(self):
         rows = read_csv(vugera_vg_eyeq.convert(self.make(), out=self.dir / "out.csv"))
-        self.assertEqual(rows[0]["heading"], "")  # 움직이기 전에는 모름
-        self.assertAlmostEqual(float(rows[5]["heading"]), 0.0, places=1)  # 북쪽
+        self.assertAlmostEqual(float(rows[0]["heading"]), 0.0, places=1)  # 북쪽
 
     def test_no_gps_fix_leaves_position_blank_but_keeps_g_sensor(self):
         rows = read_csv(vugera_vg_eyeq.convert(self.make(gps_ok=False), out=self.dir / "out.csv"))
         self.assertEqual((rows[0]["speed"], rows[0]["latitude"]), ("", ""))
         self.assertEqual(float(rows[0]["accel_x"]), -0.25)
+
+    def test_tunnel_with_frozen_speed_is_blank(self):
+        # 터널에서는 상태가 'A'인데 위치가 0, 0이고 속도는 들어가기 전 값에 멈춰 있다
+        blocks = []
+        for s in range(9):
+            tunnel = 3 <= s < 6
+            for _ in range(5):
+                blocks.append(vugera_block(0.0 if tunnel else 37.4 + 0.000225 * s, 0.0 if tunnel else 126.9,
+                                           90.0, (512, 512, 512), self.START + timedelta(seconds=s)))
+        path = self.dir / "MDR_20261201_085740F.mp4"
+        path.write_bytes(vugera_mp4(blocks))
+        rows = read_csv(vugera_vg_eyeq.convert(path, out=self.dir / "out.csv"))
+        blank = [i / 5 for i, r in enumerate(rows) if r["speed"] == ""]
+        # 1.5초 당기고 0.2초 간격에 맞추면 1.4~4.2초와 영상 끝 1.5초가 빈다
+        self.assertEqual((blank[0], [b for b in blank if b < 5][-1]), (1.4, 4.2))
+        self.assertTrue(all(b >= 7.4 for b in blank if b > 5), blank)
 
 
 # ---------------------------------------------------------

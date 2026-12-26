@@ -100,6 +100,36 @@ class AccelerometerTest(SensorCsvMixin, unittest.TestCase):
         self.assertTrue(any("노면 충격" in w for w in warnings), warnings)
 
 
+    def test_braking_without_gps_is_left_unverified(self):
+        # 8~16초에 GPS가 끊긴 상태에서 급제동: 버리지도, 점수에 넣지도 않는다
+        rows = [(t, x, y, z, "" if 8 <= t < 16 else v)
+                for t, x, y, z, v in self.rows([(10, 13, -14)])]
+        result = self.analyze(self.write("tunnel.csv", ["time", "ax", "ay", "az", "speed"], rows))
+        self.assertNotIn("hard_braking", self.types(result))
+        self.assertEqual(result["rejected_events"], [])
+        event = result["unverified_events"][0]
+        self.assertEqual((event["event_type"], event["speed_check"]), ("hard_braking", "no_gps"))
+
+    def test_braking_with_no_gps_at_all_is_left_unverified(self):
+        rows = [(t, x, y, z, "") for t, x, y, z, _ in self.rows([(10, 13, -14)])]
+        result = self.analyze(self.write("nogps.csv", ["time", "ax", "ay", "az", "speed"], rows))
+        self.assertEqual(result["risk_events"], [])
+        self.assertEqual([e["event_type"] for e in result["unverified_events"]], ["hard_braking"])
+        self.assertIsNone(result["distance_km"])
+
+    def test_dashcam_axes_are_not_swapped(self):
+        # 돌면서 감속하면 좌우 가속도가 속도 변화와 더 비슷할 수 있다. 블랙박스 축은 바꾸지 않는다.
+        rows = [(t, "0.0000", x, z, v, "dashcam") for t, x, _, z, v in self.rows([(10, 13, -14)])]
+        header = ["time", "ax", "ay", "az", "speed", "source"]
+        result = self.analyze(self.write("turn.csv", header, rows))
+        self.assertEqual(result["analysis_info"]["axis_alignment"], "fixed_by_adapter")
+        self.assertIn("hard_cornering", self.types(result))
+        self.assertNotIn("hard_braking", self.types(result))
+        # 출처를 모르는 CSV는 지금처럼 자동으로 맞춘다
+        unknown = self.analyze(self.write("unknown.csv", header[:-1], [r[:-1] for r in rows]))
+        self.assertIn("hard_braking", self.types(unknown))
+
+
 class InputCheckTest(SensorCsvMixin, unittest.TestCase):
     def test_too_short_is_rejected(self):
         path = self.write("short.csv", ["time", "speed"], [(0, 50), (0.5, 50)])
